@@ -91,7 +91,7 @@ Must match `FIREFOX_DATA_COLLECTION` in `wxt.config.ts` and the sends in code (`
     - session storage (in memory, cleared when the browser closes): Exclusion Builder sessions and overlay state per tab, and per-tab simulation markers.
 - Not collected: personally identifiable, health, financial, authentication, personal communications, location, website content, analytics/telemetry/crash reports.
 - **Certifications (all true):** not sold to third parties; not used or transferred for purposes unrelated to the single purpose; not used or transferred to determine creditworthiness or for lending.
-- **Privacy policy:** required by every store. Text: [privacy-policy.md](privacy-policy.md), published as is on a web page; that page's URL goes in each store's privacy-policy field (AMO takes the full text). URL: **owner open**.
+- **Privacy policy:** required by every store. Text: [privacy-policy.md](privacy-policy.md) (owner-approved), published as is on a web page; that page's URL goes in each store's privacy-policy field (AMO takes the full text). Hosting + URL: **owner open**.
 
 ## Reviewer notes (CWS/Edge certification notes, AMO "notes to reviewer")
 
@@ -104,4 +104,4 @@ Must match `FIREFOX_DATA_COLLECTION` in `wxt.config.ts` and the sends in code (`
 
 - AMO "Support email": `support@wp-rocket.me`.
 - CWS "Support URL": leave empty (the address is in the description).
-- Homepage URL (every store, optional): **owner open**.
+- Homepage URL (every store, optional): `https://github.com/wp-media/wpr-front-debugging-tool` (the manifest `homepage_url` too, `wxt.config.ts`).

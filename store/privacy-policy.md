@@ -1,6 +1,6 @@
 # WPR Front Debugging Tool — Privacy policy
 
-Effective date: <effective date>
+Effective date: December 1, 2026
 
 WPR Front Debugging Tool is a browser extension made by WP Media for debugging the WP Rocket WordPress plugin on the page in your current tab. It processes the pages you debug inside your browser. It has no account, no analytics, no telemetry and no crash reporting.
 
