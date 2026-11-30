@@ -14,6 +14,7 @@ import { Match, Show, Switch, createEffect, createMemo, createSignal, on } from 
 import type { Accessor, JSX } from 'solid-js';
 import type { LucideIcon } from 'lucide-solid';
 import Columns2 from 'lucide-solid/icons/columns-2';
+import ExternalLink from 'lucide-solid/icons/external-link';
 import Gauge from 'lucide-solid/icons/gauge';
 import ScanEye from 'lucide-solid/icons/scan-eye';
 import ListFilter from 'lucide-solid/icons/list-filter';
@@ -32,6 +33,7 @@ const ROW_ICONS: Readonly<Record<PaletteCommandId, LucideIcon>> = {
   'psi-side-by-side': Gauge,
   'toggle-detection-widget': ScanEye,
   'exclusion-builder': ListFilter,
+  'open-nowprocket': ExternalLink,
   'page-ui-gate': PowerOff
 };
 

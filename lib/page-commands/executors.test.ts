@@ -27,7 +27,8 @@ function mechanisms(overrides: Partial<PageCommandMechanisms> = {}) {
     openSideBySidePerformance: vi.fn(),
     openExclusionBuilder: vi.fn((): Promise<ExclusionOverlayOpenOutcome> =>
       Promise.resolve('injected')
-    )
+    ),
+    openNowProcket: vi.fn(() => Promise.resolve(true))
   };
   const bound: PageCommandMechanisms = { ...STORAGE_MECHANISMS, ...triggers, ...overrides };
   return { triggers, executors: createPageCommandExecutors(bound) };
@@ -79,6 +80,27 @@ describe('trigger rows', () => {
     await expect(executors['psi-side-by-side'](SITE)).resolves.toEqual({ ok: true });
     expect(triggers.openSideBySidePerformance).toHaveBeenCalledTimes(1);
     expect(triggers.openSideBySide).not.toHaveBeenCalled();
+  });
+
+  it('opens the ?nowprocket copy through the background, once', async () => {
+    const { executors, triggers } = mechanisms();
+    await expect(executors['open-nowprocket'](SITE)).resolves.toEqual({ ok: true });
+    expect(triggers.openNowProcket).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a ?nowprocket page without a usable address as a failure', async () => {
+    const noUrl = mechanisms({ openNowProcket: () => Promise.resolve(false) });
+    await expect(noUrl.executors['open-nowprocket'](SITE)).resolves.toEqual({
+      ok: false,
+      failure: 'This page has no web address to open.'
+    });
+    // An opaque origin never asks the background.
+    const opaque = mechanisms();
+    await expect(opaque.executors['open-nowprocket']({ origin: 'null' })).resolves.toEqual({
+      ok: false,
+      failure: 'This page has no web address to open.'
+    });
+    expect(opaque.triggers.openNowProcket).not.toHaveBeenCalled();
   });
 
   it.each([

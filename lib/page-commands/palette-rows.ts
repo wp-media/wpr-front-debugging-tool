@@ -43,7 +43,7 @@ interface PaletteRowDetail {
 
 /** Each palette command's details (the compiler checks every palette id has one). */
 const PALETTE_ROW_DETAILS: Readonly<Record<PaletteCommandId, PaletteRowDetail>> = {
-  'side-by-side': { keywords: ['compare', 'cache', 'bypass', 'nowprocket', 'split', 'sbs'] },
+  'side-by-side': { keywords: ['compare', 'cache', 'bypass', 'split', 'sbs'] },
   'psi-side-by-side': {
     keywords: ['pagespeed', 'insights', 'psi', 'lighthouse', 'performance', 'compare'],
     // On the analysis host the entry does nothing: an analysis starts from
@@ -56,6 +56,9 @@ const PALETTE_ROW_DETAILS: Readonly<Record<PaletteCommandId, PaletteRowDetail>> 
   },
   'exclusion-builder': {
     keywords: ['open', 'exclusions', 'exclude', 'delay', 'defer', 'rucss', 'test']
+  },
+  'open-nowprocket': {
+    keywords: ['nowprocket', 'bypass', 'cache', 'uncached', 'unoptimized', 'tab']
   },
   'page-ui-gate': {
     keywords: ['disable', 'hide', 'gate', 'master', 'off', 'everything'],

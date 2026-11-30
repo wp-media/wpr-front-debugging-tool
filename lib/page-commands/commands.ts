@@ -19,9 +19,7 @@
  * - menu-native details (menu ids, contexts, document URL patterns, click
  *   routing) stay with the menu module; this table only says *that* a row
  *   is a menu row;
- * - `menu`-only rows (`open-command-palette`, `open-nowprocket`) are
- *   triggers that make no sense from inside the palette (the palette is
- *   already open; the cache-bypassed tab is a browser-chrome action);
+ * - `open-command-palette` is `menu`-only: the palette is already open;
  * - `page-ui-gate` is the master switch: the palette offers only the
  *   off direction (the palette dies with the gate), the menu carries both
  *   titles (it is the rescue path back on).
@@ -98,6 +96,12 @@ export const PAGE_COMMANDS = [
     menu: true
   },
   {
+    id: 'open-nowprocket',
+    label: 'Open ?nowprocket',
+    palette: true,
+    menu: true
+  },
+  {
     id: 'page-ui-gate',
     label: 'Turn off all on-page UI',
     palette: true,
@@ -106,12 +110,6 @@ export const PAGE_COMMANDS = [
   {
     id: 'open-command-palette',
     label: `Open ${PAGE_SURFACE_NAMES.commandPalette}`,
-    palette: false,
-    menu: true
-  },
-  {
-    id: 'open-nowprocket',
-    label: 'Open ?nowprocket',
     palette: false,
     menu: true
   }

@@ -5,13 +5,16 @@
  * view load injects the built view script into the sending document when
  * the browser names it (else the tab's top frame) and rejects (logged) when
  * the injection fails; the builder open passes the
- * opener's outcome through.
+ * opener's outcome through; the ?nowprocket open places the page's bypassed
+ * copy right after the sender tab.
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
   COMMAND_PALETTE_VIEW_SCRIPT,
   answerBuilderOpenOnSenderTab,
-  answerPaletteViewLoad
+  answerNowProcketOnSenderTab,
+  answerPaletteViewLoad,
+  senderTabFacts
 } from './command-palette';
 
 /** A top-frame page sender on tab 7. */
@@ -73,5 +76,43 @@ describe('answerBuilderOpenOnSenderTab', () => {
       'only a top-frame page may open the builder'
     );
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe('answerNowProcketOnSenderTab', () => {
+  it('opens the sender page’s bypassed copy right after its tab, in its window', async () => {
+    const openUrl = vi.fn(() => Promise.resolve({}));
+    const sender = { ...PAGE, tab: { id: 7, windowId: 2, index: 4 } };
+    await expect(answerNowProcketOnSenderTab(sender, openUrl)).resolves.toBe(true);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/a?b=1&nowprocket', {
+      windowId: 2,
+      index: 5,
+      openerTabId: 7
+    });
+  });
+
+  it('rejects as the browser does when the create is refused', async () => {
+    const openUrl = vi.fn(() => Promise.reject(new Error('refused')));
+    await expect(answerNowProcketOnSenderTab(PAGE, openUrl)).rejects.toThrow('refused');
+  });
+
+  it.each(REFUSED)('refuses %s without opening anything', async (_label, sender) => {
+    const openUrl = vi.fn(() => Promise.resolve({}));
+    await expect(answerNowProcketOnSenderTab(sender, openUrl)).rejects.toThrow(
+      'only a top-frame page may open its bypassed copy'
+    );
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('senderTabFacts', () => {
+  it('keeps a usable window id and index, leaving the rest to the browser', () => {
+    expect(senderTabFacts({ tab: { id: 1, windowId: 0, index: 0 } })).toEqual({
+      windowId: 0,
+      index: 0
+    });
+    expect(senderTabFacts({ tab: { id: 1, windowId: -1, index: 1.5 } })).toEqual({});
+    expect(senderTabFacts({ tab: { id: 1, windowId: '2' } })).toEqual({});
+    expect(senderTabFacts(undefined)).toEqual({});
   });
 });

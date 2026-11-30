@@ -10,7 +10,9 @@
  * - the master gate: `setPageUiGate(false)` (every open page — this one
  *   included — follows the gate's watch);
  * - the exclusion builder: the background's overlay opener for the
- *   sender's own tab.
+ *   sender's own tab;
+ * - ?nowprocket: the background's bypassed-copy opener (the menu row's) for
+ *   the sender's own page.
  *
  * Every executor answers a {@link PageCommandOutcome} and never rejects:
  * an expected failure is a result the palette surfaces to the user.
@@ -33,6 +35,11 @@ export interface PageCommandMechanisms {
   setPageUiGate(enabled: boolean): Promise<void>;
   /** Ask the background to open the builder overlay on this tab. */
   openExclusionBuilder(): Promise<ExclusionOverlayOpenOutcome>;
+  /**
+   * Ask the background to open this page's cache-bypassed copy in a new tab;
+   * resolves false when the page had no usable URL.
+   */
+  openNowProcket(): Promise<boolean>;
 }
 
 /** The storage-backed mechanisms, bound to their one owner each. */
@@ -59,6 +66,9 @@ export type PageCommandExecutor = (page: PageCommandPage) => Promise<PageCommand
 
 /** Every palette command's executor (one per palette row — the compiler checks). */
 export type PageCommandExecutors = Readonly<Record<PaletteCommandId, PageCommandExecutor>>;
+
+/** The failure of a page command that needs the page's web address. */
+const NO_WEB_ADDRESS = 'This page has no web address to open.';
 
 /** The run succeeded. */
 const DONE: PageCommandOutcome = { ok: true };
@@ -113,6 +123,10 @@ export function createPageCommandExecutors(
       return outcome === 'injected' || outcome === 'revealed'
         ? DONE
         : failed(BUILDER_FAILURES[outcome]);
+    },
+    'open-nowprocket': async (page) => {
+      if (!isHttpOrigin(page.origin)) return failed(NO_WEB_ADDRESS);
+      return (await mechanisms.openNowProcket()) ? DONE : failed(NO_WEB_ADDRESS);
     },
     'page-ui-gate': async () => {
       await mechanisms.setPageUiGate(false);

@@ -5,10 +5,10 @@
  * them (see `./menu-gate`).
  *
  * Owned details other values depend on:
- * - every entry except the database refresh restricts itself to http/https
- *   documents with the single-sourced URL patterns, so the menus never
- *   surface on browser-internal pages (where the panel features would only
- *   fail anyway);
+ * - every entry except the database refresh and What's new (neither acts
+ *   on the page) restricts itself to http/https documents with the
+ *   single-sourced URL patterns, so the menus never surface on
+ *   browser-internal pages (where the panel features would only fail anyway);
  * - while on-page UI is off, the entries that would open or change on-page
  *   UI are disabled and the gate entry turns into the rescue ("Turn on all
  *   on-page UI") — the menu lives in browser chrome, outside the gate, so it
@@ -534,6 +534,31 @@ export function menuBypassUrl(pageUrl: string | undefined): string | null {
 }
 
 /**
+ * Open a page's cache-bypassed copy in a new tab — the menu row's and the
+ * palette's one path: in the source tab's own window (not the service
+ * worker's current one), right after it, with it as the opener.
+ *
+ * @param pageUrl The source document's URL, when known.
+ * @param tabId The source tab's validated id.
+ * @param tab The source tab's window and position, when known.
+ * @param openUrl Creates the tab; rejects when the browser refuses.
+ * @returns False when the URL is absent, malformed or not http(s) (nothing
+ *   opened), true once the tab was created.
+ * @throws Whatever `openUrl` rejects with.
+ */
+export async function openBypassedCopy(
+  pageUrl: string | undefined,
+  tabId: number,
+  tab: MenuClickTab | undefined,
+  openUrl: (url: string, placement: MenuTabPlacement) => Promise<unknown>
+): Promise<boolean> {
+  const url = menuBypassUrl(pageUrl);
+  if (url === null) return false;
+  await openUrl(url, menuTabPlacement(tabId, tab));
+  return true;
+}
+
+/**
  * One click handler for every entry: the per-entry branch tree, awaiting the
  * content-script pushes so a missing or not-yet-injected script reports as
  * a real, contextual log line — never a swallowed rejection on the floor.
@@ -606,15 +631,11 @@ async function dispatchMenuClick(
     case 'open-nowprocket': {
       // The page URL can carry secrets (tokens in the query): logs name the
       // action and tab only.
-      const url = menuBypassUrl(info.pageUrl);
-      if (url === null) {
-        log.warn('Open ?nowprocket ignored: no usable page URL', { action, tabId });
-        return;
-      }
       try {
-        // The click's own window (not the service worker's current one),
-        // right after the source tab.
-        await deps.openUrl(url, menuTabPlacement(tabId, tab));
+        const opened = await openBypassedCopy(info.pageUrl, tabId, tab, (url, placement) =>
+          deps.openUrl(url, placement)
+        );
+        if (!opened) log.warn('Open ?nowprocket ignored: no usable page URL', { action, tabId });
       } catch (cause) {
         log.error('Opening the cache-bypassed page failed', { action, tabId, cause });
       }

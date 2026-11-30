@@ -20,6 +20,7 @@ import {
   menuCreateParams,
   menuGateUpdates,
   menuTabPlacement,
+  openBypassedCopy,
   platformMenuCreateParams,
   whatsNewMenuTitle,
   reportMenuCreateFailure,
@@ -735,6 +736,29 @@ function spyMenuWarnings(): { sawWarning(fragment: string): boolean; restore(): 
     }
   };
 }
+
+describe('openBypassedCopy', () => {
+  it('opens the bypassed copy beside its source tab and answers true', async () => {
+    const openUrl = vi.fn(() => Promise.resolve({}));
+    await expect(
+      openBypassedCopy(`${SITE}/fdt/`, 4, { windowId: 12, index: 2 }, openUrl)
+    ).resolves.toBe(true);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(`${SITE}/fdt/?nowprocket`, {
+      windowId: 12,
+      index: 3,
+      openerTabId: 4
+    });
+  });
+
+  it('opens nothing for an absent or non-http(s) URL', async () => {
+    const openUrl = vi.fn(() => Promise.resolve({}));
+    await expect(openBypassedCopy(undefined, 4, undefined, openUrl)).resolves.toBe(false);
+    await expect(openBypassedCopy('chrome://settings/', 4, undefined, openUrl)).resolves.toBe(
+      false
+    );
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+});
 
 describe('dispatchMenuClickEvent', () => {
   it('routes the side-by-side entry to its channel, on the clicked tab', async () => {

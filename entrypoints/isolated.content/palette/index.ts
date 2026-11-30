@@ -55,7 +55,9 @@ export function setupCommandPalette(ctx: ContentScriptContext): void {
         log.error('Asking for the exclusion builder failed', cause);
         return 'failed';
       }
-    }
+    },
+    // A rejection (no receiver, refused create) is the runner's failed outcome, logged there.
+    openNowProcket: () => sendMessage('openNowProcketOnSenderTab')
   });
   const chord = startChordTrigger({
     target: window,

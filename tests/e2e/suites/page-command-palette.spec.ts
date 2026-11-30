@@ -114,6 +114,7 @@ test.describe('on-page command palette', () => {
       'Open Side By Side Performance',
       'Toggle the detection widget on this site',
       'Exclusion Builder',
+      'Open ?nowprocket',
       'Turn off all on-page UI'
     ]);
     expect(
