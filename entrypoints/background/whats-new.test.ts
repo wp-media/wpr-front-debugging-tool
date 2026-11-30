@@ -11,7 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WHATS_NEW_PAGE_PATH } from '../../lib/release-notes/page-path';
 import { readWhatsNewMarker, setWhatsNewOnUpdate } from '../../lib/storage/whats-new';
 import type { WindowFacts } from '../../lib/release-notes/target-window';
-import { openWhatsNewTab, registerWhatsNew, type WhatsNewTabApi } from './whats-new';
+import {
+  openWhatsNewPage,
+  openWhatsNewTab,
+  registerWhatsNew,
+  type WhatsNewTabApi
+} from './whats-new';
 
 /** A tab API double over fixed windows. */
 function tabApi(
@@ -24,11 +29,13 @@ function tabApi(
   createWindow: ReturnType<typeof vi.fn<(url: string) => Promise<unknown>>>;
   getAllNormal: ReturnType<typeof vi.fn<() => Promise<readonly WindowFacts[]>>>;
   waitForWindow: ReturnType<typeof vi.fn<(timeoutMs: number) => Promise<WindowFacts | null>>>;
+  focusWindow: ReturnType<typeof vi.fn<(windowId: number) => Promise<unknown>>>;
 } {
   const createTab = vi.fn<(url: string, windowId: number) => Promise<unknown>>(() =>
     Promise.resolve({})
   );
   const createWindow = vi.fn<(url: string) => Promise<unknown>>(() => Promise.resolve({}));
+  const focusWindow = vi.fn<(windowId: number) => Promise<unknown>>(() => Promise.resolve({}));
   const getAllNormal = vi.fn<() => Promise<readonly WindowFacts[]>>(() => Promise.resolve(all));
   const waitForWindow = vi.fn<(timeoutMs: number) => Promise<WindowFacts | null>>(() =>
     Promise.resolve(created)
@@ -42,12 +49,14 @@ function tabApi(
       getAllNormal,
       waitForWindow,
       createTab,
-      createWindow
+      createWindow,
+      focusWindow
     },
     createTab,
     createWindow,
     getAllNormal,
-    waitForWindow
+    waitForWindow,
+    focusWindow
   };
 }
 
@@ -70,6 +79,51 @@ describe('openWhatsNewTab', () => {
     expect(double.createTab).toHaveBeenCalledExactlyOnceWith(URL, 3);
     expect(double.getAllNormal).not.toHaveBeenCalled();
     expect(double.waitForWindow).not.toHaveBeenCalled();
+  });
+
+  it('after an update, never moves a window to the front', async () => {
+    const fromPrivate = tabApi({ ...NORMAL, incognito: true }, [
+      { ...NORMAL, id: 9, focused: false }
+    ]);
+    await openWhatsNewTab(URL, fromPrivate.api, 'after-update');
+    expect(fromPrivate.createTab).toHaveBeenCalledExactlyOnceWith(URL, 9);
+    expect(fromPrivate.focusWindow).not.toHaveBeenCalled();
+  });
+
+  it('on demand from a private window, brings the normal window it opens in to the front', async () => {
+    const fromPrivate = tabApi({ ...NORMAL, incognito: true }, [
+      { ...NORMAL, id: 9, focused: false }
+    ]);
+    await openWhatsNewTab(URL, fromPrivate.api, 'on-demand');
+    expect(fromPrivate.createTab).toHaveBeenCalledExactlyOnceWith(URL, 9);
+    expect(fromPrivate.focusWindow).toHaveBeenCalledExactlyOnceWith(9);
+    expect(fromPrivate.createTab.mock.invocationCallOrder[0]).toBeLessThan(
+      fromPrivate.focusWindow.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+
+  it('on demand with no normal window, opens a new one at once (no first-window wait)', async () => {
+    const onlyPrivate = tabApi({ ...NORMAL, incognito: true }, []);
+    await openWhatsNewTab(URL, onlyPrivate.api, 'on-demand');
+    expect(onlyPrivate.waitForWindow).not.toHaveBeenCalled();
+    expect(onlyPrivate.createWindow).toHaveBeenCalledExactlyOnceWith(URL);
+    expect(onlyPrivate.createTab).not.toHaveBeenCalled();
+    expect(onlyPrivate.focusWindow).not.toHaveBeenCalled();
+  });
+
+  it('on demand, a refused focus is logged and the open still resolves', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const double = tabApi(NORMAL);
+    const failure = new Error('No focus');
+    double.focusWindow.mockRejectedValueOnce(failure);
+    await expect(openWhatsNewTab(URL, double.api, 'on-demand')).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      '[WPR FDT] [whats-new] Focusing the What’s new window failed',
+      {
+        windowId: 3,
+        cause: failure
+      }
+    );
   });
 
   it('falls back to another window when the last-focused one is private or missing', async () => {
@@ -109,6 +163,31 @@ describe('openWhatsNewTab', () => {
     const double = tabApi(NORMAL);
     double.createTab.mockRejectedValueOnce(new Error('refused'));
     await expect(openWhatsNewTab(URL, double.api)).rejects.toThrow('refused');
+  });
+});
+
+describe('openWhatsNewPage', () => {
+  it('opens the page without a floor, so it leads with the installed release', async () => {
+    vi.spyOn(fakeBrowser.runtime, 'getURL').mockImplementation(
+      (path: string) => `chrome-extension://id${path}`
+    );
+    const double = tabApi(NORMAL);
+    await openWhatsNewPage(double.api);
+    expect(double.createTab).toHaveBeenCalledExactlyOnceWith(
+      `chrome-extension://id${WHATS_NEW_PAGE_PATH}`,
+      NORMAL.id
+    );
+    // The on-demand opening: in front.
+    expect(double.focusWindow).toHaveBeenCalledExactlyOnceWith(NORMAL.id);
+  });
+
+  it('rejects as the browser does (the menu logs it)', async () => {
+    vi.spyOn(fakeBrowser.runtime, 'getURL').mockImplementation(
+      (path: string) => `chrome-extension://id${path}`
+    );
+    const double = tabApi(NORMAL);
+    double.createTab.mockRejectedValueOnce(new Error('refused'));
+    await expect(openWhatsNewPage(double.api)).rejects.toThrow('refused');
   });
 });
 

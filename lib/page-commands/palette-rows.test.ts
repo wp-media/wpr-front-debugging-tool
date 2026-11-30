@@ -20,9 +20,17 @@ describe('paletteRowViews', () => {
       'psi-side-by-side',
       'toggle-detection-widget',
       'exclusion-builder',
+      'open-nowprocket',
       'page-ui-gate'
     ]);
     for (const row of rows) expect(row.label).toBe(pageCommandLabel(row.id));
+  });
+
+  it('reaches ?nowprocket by its own name only (a shared keyword would tie, earlier row first)', () => {
+    const carrying = paletteRowViews(SITE)
+      .filter((row) => row.keywords.some((keyword) => keyword.includes('nowprocket')))
+      .map((row) => row.id);
+    expect(carrying).toEqual(['open-nowprocket']);
   });
 
   it('keeps keywords lowercase and non-empty (the matcher scores them as given)', () => {

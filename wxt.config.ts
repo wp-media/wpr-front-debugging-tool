@@ -24,6 +24,13 @@ import { assertCleanSources } from './scripts/sources-zip-guard';
 const NAME = 'WPR Front Debugging Tool';
 
 /**
+ * The extension's public home: the browsers link it from their extension
+ * pages ("Homepage" / "Visit website"), and the store listings name the same
+ * URL. Every target accepts the key (Chromium MV3 and Firefox MV2).
+ */
+export const HOMEPAGE_URL = 'https://github.com/wp-media/wpr-front-debugging-tool';
+
+/**
  * Firefox add-on identity (owner-chosen GUID: no control over a wp-media
  * domain for an `id@domain` form). A stable id is what gives the add-on
  * `storage.sync` (Firefox refuses it to a temporary add-on without one) and
@@ -327,6 +334,7 @@ export default defineConfig({
     // `description` and `version` are filled from package.json by default.
     // Chromium floor per project policy; see AGENTS.md (Chromium-based primary target).
     minimum_chrome_version: '145',
+    homepage_url: HOMEPAGE_URL,
     // The toolbar button, declared without a popup: it carries the per-tab
     // detection badge and the action-menu rows (`contextMenus` context
     // `action`); a left click opens the on-page command palette, else the
@@ -382,7 +390,9 @@ export default defineConfig({
       // `filterResponseData` and redirects the simulated LazyLoad runtime to
       // its packaged copy (both with `webRequestBlocking` below).
       'webRequest',
-      // Side-by-Side, PSI Side-by-Side, Exclusion Builder, manual KC DB update.
+      // Page and toolbar-icon right-click rows: Side-by-Side, PSI Side-by-Side,
+      // Exclusion Builder, KC DB update, detection widget toggle, ?nowprocket,
+      // command palette, on-page UI switch, What's new.
       'contextMenus',
       // The exclusion builder overlay and the on-page command palette's view
       // are runtime content scripts, and the beacon test runner an unlisted

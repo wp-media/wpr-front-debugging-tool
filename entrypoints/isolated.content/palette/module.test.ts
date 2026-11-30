@@ -67,6 +67,7 @@ function harness(options: { gate?: boolean | Error; loadAttaches?: boolean } = {
     'toggle-detection-widget': () => Promise.resolve(DONE),
     'exclusion-builder': () =>
       Promise.resolve<PageCommandOutcome>({ ok: false, failure: 'This page is not an HTML page.' }),
+    'open-nowprocket': () => Promise.resolve(DONE),
     'page-ui-gate': () => Promise.resolve(DONE)
   };
   let resolveRead: (enabled: boolean) => void = () => undefined;
@@ -382,7 +383,7 @@ describe('running commands', () => {
     const h = harness();
     h.resolveRead(true);
     await settle();
-    h.bridge().run('open-nowprocket');
+    h.bridge().run('open-command-palette');
     h.bridge().run('rm -rf');
     await settle();
     expect(h.warn).toHaveBeenCalledTimes(2);

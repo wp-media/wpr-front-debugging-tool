@@ -37,11 +37,10 @@ describe('PAGE_COMMANDS', () => {
     expect(PAGE_UI_GATE_RESCUE_LABEL).toBe('Turn on all on-page UI');
   });
 
-  it('offers every row in the menu and keeps the triggers out of the palette', () => {
+  it('offers every row in the menu and keeps the palette trigger out of the palette', () => {
     expect(PAGE_COMMANDS.map((row) => row.menu)).not.toContain(false);
     expect(PAGE_COMMANDS.filter((row) => !row.palette).map((row) => row.id)).toEqual([
-      'open-command-palette',
-      'open-nowprocket'
+      'open-command-palette'
     ]);
   });
 });
@@ -64,6 +63,7 @@ describe('paletteCommands', () => {
       'psi-side-by-side',
       'toggle-detection-widget',
       'exclusion-builder',
+      'open-nowprocket',
       'page-ui-gate'
     ]);
   });
@@ -83,7 +83,7 @@ describe('lookups', () => {
     expect(isPaletteCommandId('side-by-side')).toBe(true);
     expect(isPaletteCommandId('page-ui-gate')).toBe(true);
     expect(isPaletteCommandId('open-command-palette')).toBe(false);
-    expect(isPaletteCommandId('open-nowprocket')).toBe(false);
+    expect(isPaletteCommandId('open-nowprocket')).toBe(true);
     for (const junk of ['', 'Side-By-Side', null, undefined, 42, {}]) {
       expect(isPaletteCommandId(junk)).toBe(false);
     }

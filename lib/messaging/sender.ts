@@ -13,7 +13,8 @@ import { isHttpOrigin, parseUrl } from '../../utils/urls';
 
 /** A sender tab reference and page URL as the runtime actually delivers them. */
 export interface LooseMessageSender {
-  tab?: { id?: unknown } | undefined;
+  /** The sending tab; its window and position place a tab opened beside it. */
+  tab?: { id?: unknown; windowId?: unknown; index?: unknown } | undefined;
   /** The sending document's URL (extension pages included). */
   url?: unknown;
   /** The sending frame: `0` for a top-level frame; only set when `tab` is. */

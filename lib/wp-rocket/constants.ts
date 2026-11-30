@@ -760,7 +760,9 @@ export const CONTEXT_MENU_IDS = {
   /** Opens the on-page command palette on the clicked page. */
   openCommandPalette: 'openCommandPalette',
   /** Turns all on-page UI off — or, while it is off, back on (the rescue). */
-  pageUiGate: 'pageUiGate'
+  pageUiGate: 'pageUiGate',
+  /** Opens the What's new page (toolbar menu). */
+  openWhatsNew: 'openWhatsNew'
 } as const;
 
 /**

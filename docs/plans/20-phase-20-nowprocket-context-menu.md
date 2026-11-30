@@ -4,6 +4,8 @@
 
 One page-scoped context-menu entry, **Open ?nowprocket**, opens the clicked document in a new tab with WP Rocket's cache-bypass parameter added when absent. Reuses the existing bypass vocabulary (`CACHE_BYPASS_QUERY_PARAM`, `isCacheBypassUrl` in `lib/wp-rocket/constants.ts`) and adds the one missing transform; one menu registry row plus its click arm. No permissions, storage, messaging, panel or SBS behavior change. Depends on the shipped P2 menu registry/router; independent of the active train (parallel P6G.12–.13/P10/P19). P19's menu refactor must carry the row unchanged as a menu-only command.
 
+Current placement: page menu (`PAGE_CONTENT_CONTEXTS`) + command palette (background `openNowProcketOnSenderTab`, one opener `openBypassedCopy` for both); its toolbar-menu slot is What's new's (`entrypoints/background/context-menus.ts`).
+
 ## P20A — menu row and URL transform
 
 Depends: P2 (shipped). Parallel: P6G.12–.13, P10, P19. Size:S. **Shipped 2026-10-27** (`sandyfzu/p20a`); manual click matrix open.

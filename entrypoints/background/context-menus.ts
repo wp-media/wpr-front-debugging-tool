@@ -1,14 +1,14 @@
 /**
- * The context-menu feature: eight entries, one click router, the
+ * The context-menu feature: nine entries, one click router, the
  * create-recreate lifecycle that keeps the menus existing across installs,
  * updates, and browser restarts, and the on-page UI gate's reflection in
  * them (see `./menu-gate`).
  *
  * Owned details other values depend on:
- * - every entry except the database refresh restricts itself to http/https
- *   documents with the single-sourced URL patterns, so the menus never
- *   surface on browser-internal pages (where the panel features would only
- *   fail anyway);
+ * - every entry except the database refresh and What's new (neither acts
+ *   on the page) restricts itself to http/https documents with the
+ *   single-sourced URL patterns, so the menus never surface on
+ *   browser-internal pages (where the panel features would only fail anyway);
  * - while on-page UI is off, the entries that would open or change on-page
  *   UI are disabled and the gate entry turns into the rescue ("Turn on all
  *   on-page UI") — the menu lives in browser chrome, outside the gate, so it
@@ -54,6 +54,8 @@ import {
   watchPageUiGate
 } from '../../lib/storage/page-ui-gate';
 import { createMenuGateFollower, type MenuRowUpdate } from './menu-gate';
+import { WHATS_NEW_NAME } from '../../lib/release-notes/words';
+import { openWhatsNewPage } from './whats-new';
 
 const log = createLogger('context-menus');
 
@@ -66,7 +68,8 @@ export type MenuAction =
   | 'toggle-detection-widget'
   | 'open-nowprocket'
   | 'open-command-palette'
-  | 'page-ui-gate';
+  | 'page-ui-gate'
+  | 'open-whats-new';
 
 /**
  * What an entry does while on-page UI is off: stays as is (it opens or
@@ -81,10 +84,25 @@ export type WhileUiOff = 'keep' | 'disable' | { readonly retitle: string };
  * on-page commands' labels come from their one declaring site
  * (`lib/page-commands`); the menu-native fields stay here.
  */
-interface MenuEntry {
+type MenuEntry = MenuEntryPlacement &
+  (
+    | {
+        title: string;
+        /** The entry's state while on-page UI is off (it is created in that state too). */
+        whileUiOff: WhileUiOff;
+      }
+    | {
+        /** A label naming the installed version, built at creation. */
+        title: (extensionVersion: string) => string;
+        /** Never retitled by the gate, so live gate edits never need the version. */
+        whileUiOff: 'keep';
+      }
+  );
+
+/** What every entry declares besides its label and gate behavior. */
+interface MenuEntryPlacement {
   action: MenuAction;
   id: string;
-  title: string;
   /**
    * Contexts, nonempty as the API requires (all pages or the action icon
    * only) — browser-agnostic names, translated at creation.
@@ -92,8 +110,6 @@ interface MenuEntry {
   contexts: readonly [MenuContext, ...MenuContext[]];
   /** Document URL restriction, required for everything page-scoped. */
   documentUrlPatterns?: readonly string[];
-  /** The entry's state while on-page UI is off (it is created in that state too). */
-  whileUiOff: WhileUiOff;
 }
 
 /**
@@ -102,7 +118,8 @@ interface MenuEntry {
  * top-level rows in the action menu (`ACTION_MENU_TOP_LEVEL_LIMIT`) and drop
  * the rest; the rows reaching it (`'all'` + `'action'`) are exactly 6 —
  * test-pinned — so new page-only rows name {@link PAGE_CONTENT_CONTEXTS}
- * (which never include that menu) instead of `'all'`.
+ * (which never include that menu) instead of `'all'`, and a new toolbar row
+ * takes a slot from an `'all'` row that the page menu still offers.
  */
 const MENU_ENTRIES: readonly MenuEntry[] = [
   {
@@ -153,12 +170,13 @@ const MENU_ENTRIES: readonly MenuEntry[] = [
     whileUiOff: 'disable'
   },
   {
-    // Page-scoped: the click's document is what opens bypassed, never the
-    // link or image under the pointer.
+    // Page-only: the click's document is what opens bypassed, never the
+    // link or image under the pointer. It acts on the right-clicked page, so
+    // it leaves the toolbar menu's six capped slots to rows without one.
     action: 'open-nowprocket',
     id: CONTEXT_MENU_IDS.openNowProcket,
     title: pageCommandLabel('open-nowprocket'),
-    contexts: ['all'],
+    contexts: PAGE_CONTENT_CONTEXTS,
     documentUrlPatterns: URL_PATTERNS,
     // A new browser tab, not on-page UI: the gate does not reach it.
     whileUiOff: 'keep'
@@ -181,8 +199,29 @@ const MENU_ENTRIES: readonly MenuEntry[] = [
     contexts: PAGE_CONTENT_CONTEXTS,
     documentUrlPatterns: URL_PATTERNS,
     whileUiOff: { retitle: PAGE_UI_GATE_RESCUE_LABEL }
+  },
+  {
+    // Toolbar menu only, last: the release notes of the installed version,
+    // reachable on any tab (no document restriction) — an extension page,
+    // not on-page UI, so the gate does not reach it.
+    action: 'open-whats-new',
+    id: CONTEXT_MENU_IDS.openWhatsNew,
+    title: whatsNewMenuTitle,
+    contexts: ['action'],
+    whileUiOff: 'keep'
   }
 ];
+
+/**
+ * The What's new row's label, naming the installed version so the user sees
+ * which release the page leads with.
+ *
+ * @param extensionVersion The running manifest's `version`.
+ * @returns E.g. "What’s new in 3.0.0".
+ */
+export function whatsNewMenuTitle(extensionVersion: string): string {
+  return `${WHATS_NEW_NAME} in ${extensionVersion}`;
+}
 
 /** The exact creation row one registry entry makes into the browser API. */
 export interface MenuCreateParams {
@@ -212,10 +251,16 @@ interface MenuEntryState {
  *
  * @param entry The registry entry.
  * @param uiEnabled The on-page UI gate.
+ * @param extensionVersion The installed version (for titles that name it).
  */
-function entryState(entry: MenuEntry, uiEnabled: boolean): MenuEntryState {
-  if (uiEnabled || entry.whileUiOff === 'keep') return { title: entry.title, enabled: true };
-  if (entry.whileUiOff === 'disable') return { title: entry.title, enabled: false };
+function entryState(
+  entry: MenuEntry,
+  uiEnabled: boolean,
+  extensionVersion: string
+): MenuEntryState {
+  const title = typeof entry.title === 'string' ? entry.title : entry.title(extensionVersion);
+  if (uiEnabled || entry.whileUiOff === 'keep') return { title, enabled: true };
+  if (entry.whileUiOff === 'disable') return { title, enabled: false };
   return { title: entry.whileUiOff.retitle, enabled: true };
 }
 
@@ -225,12 +270,17 @@ function entryState(entry: MenuEntry, uiEnabled: boolean): MenuEntryState {
  * reading the glue. Rows are created in the gate's state, so a recreation
  * never shows a stale title or a live entry the gate has turned off.
  *
+ * @param extensionVersion The installed version (the running manifest's
+ *   `version`), named by the What's new row's title.
  * @param uiEnabled The on-page UI gate (on by default — the rows then carry
  *   no `enabled` key: enabled is the API's default).
  */
-export function menuCreateParams(uiEnabled: boolean = PAGE_UI_GATE_DEFAULT): MenuCreateParams[] {
+export function menuCreateParams(
+  extensionVersion: string,
+  uiEnabled: boolean = PAGE_UI_GATE_DEFAULT
+): MenuCreateParams[] {
   return MENU_ENTRIES.map((entry) => {
-    const state = entryState(entry, uiEnabled);
+    const state = entryState(entry, uiEnabled, extensionVersion);
     return {
       id: entry.id,
       title: state.title,
@@ -254,13 +304,10 @@ export function menuCreateParams(uiEnabled: boolean = PAGE_UI_GATE_DEFAULT): Men
 export function menuGateUpdates(uiEnabled: boolean): MenuRowUpdate[] {
   return MENU_ENTRIES.flatMap((entry): MenuRowUpdate[] => {
     if (entry.whileUiOff === 'keep') return [];
-    const state = entryState(entry, uiEnabled);
-    return [
-      {
-        id: entry.id,
-        props: entry.whileUiOff === 'disable' ? { enabled: state.enabled } : { title: state.title }
-      }
-    ];
+    // Only fixed-title entries reach here (a version-naming title is 'keep'):
+    // a disabled row keeps its title, a retitled one switches fixed labels.
+    if (entry.whileUiOff === 'disable') return [{ id: entry.id, props: { enabled: uiEnabled } }];
+    return [{ id: entry.id, props: { title: uiEnabled ? entry.title : entry.whileUiOff.retitle } }];
   });
 }
 
@@ -272,15 +319,17 @@ export function menuGateUpdates(uiEnabled: boolean): MenuRowUpdate[] {
  * {@link buildMenuCreateParams}).
  *
  * @param manifestVersion The target manifest's `manifest_version`.
+ * @param extensionVersion The installed version (see {@link menuCreateParams}).
  * @param uiEnabled The on-page UI gate (see {@link menuCreateParams}).
  * @returns One row per registry entry.
  * @throws {@link RangeError} For an unsupported manifest version.
  */
 export function platformMenuCreateParams(
   manifestVersion: number,
+  extensionVersion: string,
   uiEnabled: boolean = PAGE_UI_GATE_DEFAULT
 ): PlatformMenuCreateParams[] {
-  return menuCreateParams(uiEnabled).map((params) => ({
+  return menuCreateParams(extensionVersion, uiEnabled).map((params) => ({
     ...params,
     contexts: platformMenuContexts(params.contexts, manifestVersion)
   }));
@@ -292,15 +341,17 @@ export function platformMenuCreateParams(
  * translation (and its context table) exists only in Manifest V2 bundles;
  * Manifest V3 bundles create the registry rows untouched.
  *
+ * @param extensionVersion The installed version (see {@link menuCreateParams}).
  * @param uiEnabled The on-page UI gate (see {@link menuCreateParams}).
  * @returns One row per registry entry, contexts named for this build.
  */
 export function buildMenuCreateParams(
+  extensionVersion: string,
   uiEnabled: boolean = PAGE_UI_GATE_DEFAULT
 ): PlatformMenuCreateParams[] {
   return import.meta.env.MANIFEST_VERSION === 2
-    ? platformMenuCreateParams(2, uiEnabled)
-    : menuCreateParams(uiEnabled);
+    ? platformMenuCreateParams(2, extensionVersion, uiEnabled)
+    : menuCreateParams(extensionVersion, uiEnabled);
 }
 
 /**
@@ -353,6 +404,11 @@ export interface MenuClickDeps {
    * resolves with the written value, rejects when the write fails.
    */
   togglePageUiGate(): Promise<boolean>;
+  /**
+   * Open the What's new page (the installed release first) in a normal
+   * window; rejects when the browser refuses.
+   */
+  openWhatsNew(): Promise<void>;
 }
 
 /** The tab-targeted, payload-less channels a menu click may send. */
@@ -478,6 +534,31 @@ export function menuBypassUrl(pageUrl: string | undefined): string | null {
 }
 
 /**
+ * Open a page's cache-bypassed copy in a new tab — the menu row's and the
+ * palette's one path: in the source tab's own window (not the service
+ * worker's current one), right after it, with it as the opener.
+ *
+ * @param pageUrl The source document's URL, when known.
+ * @param tabId The source tab's validated id.
+ * @param tab The source tab's window and position, when known.
+ * @param openUrl Creates the tab; rejects when the browser refuses.
+ * @returns False when the URL is absent, malformed or not http(s) (nothing
+ *   opened), true once the tab was created.
+ * @throws Whatever `openUrl` rejects with.
+ */
+export async function openBypassedCopy(
+  pageUrl: string | undefined,
+  tabId: number,
+  tab: MenuClickTab | undefined,
+  openUrl: (url: string, placement: MenuTabPlacement) => Promise<unknown>
+): Promise<boolean> {
+  const url = menuBypassUrl(pageUrl);
+  if (url === null) return false;
+  await openUrl(url, menuTabPlacement(tabId, tab));
+  return true;
+}
+
+/**
  * One click handler for every entry: the per-entry branch tree, awaiting the
  * content-script pushes so a missing or not-yet-injected script reports as
  * a real, contextual log line — never a swallowed rejection on the floor.
@@ -550,17 +631,21 @@ async function dispatchMenuClick(
     case 'open-nowprocket': {
       // The page URL can carry secrets (tokens in the query): logs name the
       // action and tab only.
-      const url = menuBypassUrl(info.pageUrl);
-      if (url === null) {
-        log.warn('Open ?nowprocket ignored: no usable page URL', { action, tabId });
-        return;
-      }
       try {
-        // The click's own window (not the service worker's current one),
-        // right after the source tab.
-        await deps.openUrl(url, menuTabPlacement(tabId, tab));
+        const opened = await openBypassedCopy(info.pageUrl, tabId, tab, (url, placement) =>
+          deps.openUrl(url, placement)
+        );
+        if (!opened) log.warn('Open ?nowprocket ignored: no usable page URL', { action, tabId });
       } catch (cause) {
         log.error('Opening the cache-bypassed page failed', { action, tabId, cause });
+      }
+      return;
+    }
+    case 'open-whats-new': {
+      try {
+        await deps.openWhatsNew();
+      } catch (cause) {
+        log.error('Opening the What’s new page failed', { action, tabId, cause });
       }
       return;
     }
@@ -660,7 +745,7 @@ async function createMenuEntries(uiEnabled: boolean): Promise<void> {
     log.warn('Clearing existing menu entries failed', cause);
   }
   createMenuRows(
-    buildMenuCreateParams(uiEnabled),
+    buildMenuCreateParams(browser.runtime.getManifest().version, uiEnabled),
     (params, callback) => browser.contextMenus.create(params, callback),
     browser.runtime
   );
@@ -702,7 +787,8 @@ export function registerContextMenus(refreshDatabase: () => Promise<DbUpdateResu
     // module's one toggle — the menu row is the page-context writer.
     toggleDetectionWidget: toggleDetectionWidgetSite,
     openUrl: (url, placement) => browser.tabs.create({ url, ...placement }),
-    togglePageUiGate: () => gate.toggle()
+    togglePageUiGate: () => gate.toggle(),
+    openWhatsNew: () => openWhatsNewPage()
   };
 
   browser.contextMenus.onClicked.addListener((info, tab) => {

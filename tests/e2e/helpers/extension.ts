@@ -72,7 +72,7 @@ export const EXTENSION_PATH = path.resolve(
 const FIXTURE_PORT = Number(process.env.E2E_FIXTURE_PORT ?? 8891);
 export const ORIGIN_A = `http://localhost:${String(FIXTURE_PORT)}`;
 
-/** The eight menu ids the background's registry creates (the parity probe's list). */
+/** The nine menu ids the background's registry creates (the parity probe's list). */
 export const MENU_PARITY_IDS = [
   'wprSideBySide',
   'psiSideBySide',
@@ -81,7 +81,8 @@ export const MENU_PARITY_IDS = [
   'toggleDetectionWidget',
   'openNowProcket',
   'openCommandPalette',
-  'pageUiGate'
+  'pageUiGate',
+  'openWhatsNew'
 ] as const;
 
 /** Probe id outside the registry: proves the probe can answer "absent". */

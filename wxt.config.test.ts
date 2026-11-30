@@ -18,6 +18,7 @@ import config, {
   missingMessagingEntryError,
   FIREFOX_ADDON_ID,
   FIREFOX_MIN_VERSION,
+  HOMEPAGE_URL,
   SOURCES_ZIP_EXCLUDES,
   CSS_PIPELINE_PACKAGES,
   lazyloadRuntimeNotices,
@@ -276,6 +277,15 @@ describe('third-party notices', () => {
     );
     expect(versions.length).toBeGreaterThan(0);
     expect(NOTICES_FILE).toBe('THIRD_PARTY_NOTICES.txt');
+  });
+});
+
+describe('manifest homepage', () => {
+  it('links the public repository from every target', async () => {
+    expect(HOMEPAGE_URL).toBe('https://github.com/wp-media/wpr-front-debugging-tool');
+    for (const browser of ['chrome', 'edge', 'firefox']) {
+      expect((await manifestFor(browser)).homepage_url).toBe(HOMEPAGE_URL);
+    }
   });
 });
 

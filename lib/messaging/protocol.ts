@@ -147,6 +147,13 @@ export interface ProtocolMap {
    */
   openExclusionOverlayOnSenderTab(): ExclusionOverlayOpenOutcome;
   /**
+   * Palette module (top frame) → background (sender-resolved, no payload):
+   * open the sender page's cache-bypassed copy in a new tab right after it
+   * (the menu row's path). Only a top-frame http(s) sender is answered;
+   * `false` = the page had no usable URL (nothing opened).
+   */
+  openNowProcketOnSenderTab(): boolean;
+  /**
    * Content script / DevTools panel → background (no payload): the palette
    * chord's keyboard convention. Neither can call `runtime.getPlatformInfo`
    * (Firefox gives DevTools pages none), so the background answers from it; the reply is a closed literal, and a

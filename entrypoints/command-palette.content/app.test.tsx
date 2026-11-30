@@ -87,6 +87,7 @@ describe('PaletteApp', () => {
       'Open Side By Side Performance',
       'Toggle the detection widget on this site',
       'Exclusion Builder',
+      'Open ?nowprocket',
       'Turn off all on-page UI'
     ]);
     expect(rows.every((row) => row.querySelector('svg') !== null)).toBe(true);

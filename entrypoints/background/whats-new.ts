@@ -42,7 +42,17 @@ export interface WhatsNewTabApi {
   createTab(url: string, windowId: number): Promise<unknown>;
   /** Open a new normal window on the page. */
   createWindow(url: string): Promise<unknown>;
+  /** Bring a window to the front. */
+  focusWindow(windowId: number): Promise<unknown>;
 }
+
+/**
+ * Why the page opens: after an update (no window yet at browser start is
+ * expected, so it waits for the first one) or on a user's ask (a click
+ * expects an answer now, in front — possibly from a private window, whose
+ * page opens in a normal one).
+ */
+export type WhatsNewOpening = 'after-update' | 'on-demand';
 
 /** The real browser calls. */
 function realTabApi(): WhatsNewTabApi {
@@ -57,7 +67,8 @@ function realTabApi(): WhatsNewTabApi {
         };
       }, timeoutMs),
     createTab: (url, windowId) => browser.tabs.create({ url, windowId, active: true }),
-    createWindow: (url) => browser.windows.create({ url, focused: true })
+    createWindow: (url) => browser.windows.create({ url, focused: true }),
+    focusWindow: (windowId) => browser.windows.update(windowId, { focused: true })
   };
 }
 
@@ -66,9 +77,15 @@ function realTabApi(): WhatsNewTabApi {
  *
  * @param url The page URL.
  * @param api The window calls.
- * @throws Whatever the browser's create call rejects with (the announcer logs it).
+ * @param opening Why it opens: on demand, it never waits for a first window
+ *   and brings the target window to the front.
+ * @throws Whatever the browser's create call rejects with (the caller logs it).
  */
-export async function openWhatsNewTab(url: string, api: WhatsNewTabApi): Promise<void> {
+export async function openWhatsNewTab(
+  url: string,
+  api: WhatsNewTabApi,
+  opening: WhatsNewOpening = 'after-update'
+): Promise<void> {
   const lastFocused = await api.getLastFocused().catch((cause: unknown) => {
     // No focused normal window (e.g. at browser start): the full list decides.
     log.debug('No last-focused window for the What’s new page', cause);
@@ -79,9 +96,41 @@ export async function openWhatsNewTab(url: string, api: WhatsNewTabApi): Promise
       ? []
       : await api.getAllNormal();
   const first = pickTabTarget(lastFocused, all);
-  const target = first.kind === 'new-window' ? await awaitFirstWindow(api) : first;
-  if (target.kind === 'window') await api.createTab(url, target.windowId);
-  else await api.createWindow(url);
+  const target =
+    first.kind === 'new-window' && opening === 'after-update' ? await awaitFirstWindow(api) : first;
+  if (target.kind === 'new-window') {
+    await api.createWindow(url);
+    return;
+  }
+  await api.createTab(url, target.windowId);
+  if (opening === 'on-demand') await focusBestEffort(api, target.windowId);
+}
+
+/**
+ * Bring the page's window to the front; the tab is already open, so a
+ * refusal is logged, never thrown.
+ *
+ * @param api The window calls.
+ * @param windowId The window holding the new tab.
+ */
+async function focusBestEffort(api: WhatsNewTabApi, windowId: number): Promise<void> {
+  try {
+    await api.focusWindow(windowId);
+  } catch (cause) {
+    log.warn('Focusing the What’s new window failed', { windowId, cause });
+  }
+}
+
+/**
+ * Open the What's new page on demand (the toolbar menu's row): no `since`
+ * floor, so it leads with the installed release — as the options link does —
+ * in the after-update opening's window choice, at once and in front.
+ *
+ * @param api The window calls (default the browser's).
+ * @throws Whatever the browser's create call rejects with (the caller logs it).
+ */
+export async function openWhatsNewPage(api: WhatsNewTabApi = realTabApi()): Promise<void> {
+  await openWhatsNewTab(browser.runtime.getURL(WHATS_NEW_PAGE_PATH), api, 'on-demand');
 }
 
 /**
