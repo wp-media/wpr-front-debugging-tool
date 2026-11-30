@@ -67,6 +67,21 @@ export type PageCommandExecutor = (page: PageCommandPage) => Promise<PageCommand
 /** Every palette command's executor (one per palette row — the compiler checks). */
 export type PageCommandExecutors = Readonly<Record<PaletteCommandId, PageCommandExecutor>>;
 
+/**
+ * Validate the background's answer to a ?nowprocket ask (a cross-context
+ * reply: never trusted as typed), so a drifted reply can never read as an
+ * opened tab.
+ *
+ * @param reply The raw reply.
+ * @returns Whether the copy opened.
+ * @throws {@link TypeError} For anything but a boolean (the runner turns it
+ *   into a failed outcome and logs it).
+ */
+export function parseNowProcketReply(reply: unknown): boolean {
+  if (typeof reply === 'boolean') return reply;
+  throw new TypeError(`openNowProcketOnSenderTab: unexpected reply (${typeof reply})`);
+}
+
 /** The failure of a page command that needs the page's web address. */
 const NO_WEB_ADDRESS = 'This page has no web address to open.';
 

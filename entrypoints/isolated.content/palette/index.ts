@@ -23,7 +23,8 @@ import { readPageUiEnabled, watchPageUiGate } from '../../../lib/storage/page-ui
 import { readPaletteChord, watchPaletteChord } from '../../../lib/storage/palette-chord';
 import {
   STORAGE_MECHANISMS,
-  createPageCommandExecutors
+  createPageCommandExecutors,
+  parseNowProcketReply
 } from '../../../lib/page-commands/executors';
 import { WINDOW_TIMERS, contextScheduler } from '../../../utils/context-timers';
 import { startChordTrigger } from './chord';
@@ -56,8 +57,9 @@ export function setupCommandPalette(ctx: ContentScriptContext): void {
         return 'failed';
       }
     },
-    // A rejection (no receiver, refused create) is the runner's failed outcome, logged there.
-    openNowProcket: () => sendMessage('openNowProcketOnSenderTab')
+    // A rejection (no receiver, refused create, malformed reply) is the
+    // runner's failed outcome, logged there.
+    openNowProcket: async () => parseNowProcketReply(await sendMessage('openNowProcketOnSenderTab'))
   });
   const chord = startChordTrigger({
     target: window,

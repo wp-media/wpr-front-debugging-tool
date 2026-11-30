@@ -390,7 +390,9 @@ export default defineConfig({
       // `filterResponseData` and redirects the simulated LazyLoad runtime to
       // its packaged copy (both with `webRequestBlocking` below).
       'webRequest',
-      // Side-by-Side, PSI Side-by-Side, Exclusion Builder, manual KC DB update.
+      // Page and toolbar-icon right-click rows: Side-by-Side, PSI Side-by-Side,
+      // Exclusion Builder, KC DB update, detection widget toggle, ?nowprocket,
+      // command palette, on-page UI switch, What's new.
       'contextMenus',
       // The exclusion builder overlay and the on-page command palette's view
       // are runtime content scripts, and the beacon test runner an unlisted

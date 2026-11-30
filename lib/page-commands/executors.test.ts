@@ -14,6 +14,7 @@ import type { ExclusionOverlayOpenOutcome } from '../messaging/exclusion-panel';
 import {
   STORAGE_MECHANISMS,
   createPageCommandExecutors,
+  parseNowProcketReply,
   runPageCommand,
   type PageCommandMechanisms
 } from './executors';
@@ -166,5 +167,30 @@ describe('runPageCommand', () => {
     const outcome = await runPageCommand(executors, 'page-ui-gate', SITE, onError);
     expect(outcome.ok).toBe(false);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('parseNowProcketReply', () => {
+  it('passes a boolean reply through', () => {
+    expect(parseNowProcketReply(true)).toBe(true);
+    expect(parseNowProcketReply(false)).toBe(false);
+  });
+
+  it.each([undefined, null, 'true', 1, {}])('throws on a drifted reply (%s)', (reply) => {
+    expect(() => parseNowProcketReply(reply)).toThrow(
+      'openNowProcketOnSenderTab: unexpected reply'
+    );
+  });
+
+  it('a drifted reply becomes the runner’s failed outcome, never an opened tab', async () => {
+    const onError = vi.fn();
+    const { executors } = mechanisms({
+      openNowProcket: () => Promise.resolve(parseNowProcketReply('yes'))
+    });
+    await expect(runPageCommand(executors, 'open-nowprocket', SITE, onError)).resolves.toEqual({
+      ok: false,
+      failure: 'Something went wrong. Try again from the right-click menu.'
+    });
+    expect(onError).toHaveBeenCalledOnce();
   });
 });

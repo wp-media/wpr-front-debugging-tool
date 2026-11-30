@@ -9,6 +9,7 @@
  * the shared top-frame injection answer (`./top-frame-injection`).
  */
 import { createLogger } from '../../lib/logger';
+import { isCount } from '../../lib/messaging/guard-policy';
 import { onMessage } from '../../lib/messaging';
 import type { ExclusionOverlayOpenOutcome } from '../../lib/messaging/exclusion-panel';
 import {
@@ -78,16 +79,6 @@ export function answerBuilderOpenOnSenderTab(
 }
 
 /**
- * Whether a tab field is a usable window id or tab index (a non-negative
- * integer; the runtime's tab object is read loosely).
- *
- * @param value The field's value.
- */
-function isTabSlot(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0;
-}
-
-/**
  * The sender tab's window and position, for placing a tab beside it;
  * unusable fields are left out so the browser decides.
  *
@@ -97,8 +88,8 @@ function isTabSlot(value: unknown): value is number {
 export function senderTabFacts(sender: LooseMessageSender | undefined): MenuClickTab {
   const tab = sender?.tab;
   return {
-    ...(isTabSlot(tab?.windowId) ? { windowId: tab.windowId } : {}),
-    ...(isTabSlot(tab?.index) ? { index: tab.index } : {})
+    ...(isCount(tab?.windowId) ? { windowId: tab.windowId } : {}),
+    ...(isCount(tab?.index) ? { index: tab.index } : {})
   };
 }
 
