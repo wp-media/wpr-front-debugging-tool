@@ -109,7 +109,7 @@ Must match `FIREFOX_DATA_COLLECTION` in `wxt.config.ts` and the sends in code (`
     - session storage (in memory, cleared when the browser closes): Exclusion Builder sessions and overlay state per tab, and per-tab simulation markers.
 - Not collected: personally identifiable, health, financial, authentication, personal communications, location, website content, analytics/telemetry/crash reports.
 - **Certifications (all true):** not sold to third parties; not used or transferred for purposes unrelated to the single purpose; not used or transferred to determine creditworthiness or for lending.
-- **Privacy policy:** required by every store. Text: [privacy-policy.md](privacy-policy.md) (owner-approved), published as is on a web page; that page's URL goes in each store's privacy-policy field (AMO takes the full text). Hosting + URL: **owner open**.
+- **Privacy policy:** required by every store. Text: [privacy-policy.md](privacy-policy.md) (owner-approved), hosted as is at <https://gist.github.com/sandyfzu/222932cdcd43cedc9ae635880d65ac07>; that URL goes in the CWS privacy-policy field (AMO takes the full text). When `privacy-policy.md` changes, update the hosted page with the same text.
 
 ## Reviewer notes (CWS/Edge certification notes, AMO "notes to reviewer")
 
