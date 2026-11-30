@@ -293,6 +293,7 @@ describe('platforms and ids', () => {
         'exclusionBuilder',
         'openCommandPalette',
         'openNowProcket',
+        'openWhatsNew',
         'pageUiGate',
         'psiSideBySide',
         'toggleDetectionWidget',

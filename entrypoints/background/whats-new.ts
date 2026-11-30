@@ -85,6 +85,18 @@ export async function openWhatsNewTab(url: string, api: WhatsNewTabApi): Promise
 }
 
 /**
+ * Open the What's new page on demand (the toolbar menu's row): no `since`
+ * floor, so it leads with the installed release — as the options link does —
+ * in the same window choice as the after-update opening.
+ *
+ * @param api The window calls (default the browser's).
+ * @throws Whatever the browser's create call rejects with (the caller logs it).
+ */
+export async function openWhatsNewPage(api: WhatsNewTabApi = realTabApi()): Promise<void> {
+  await openWhatsNewTab(browser.runtime.getURL(WHATS_NEW_PAGE_PATH), api);
+}
+
+/**
  * With no usable window yet, wait briefly for the browser's first one (e.g.
  * session restore at browser start), then list once more (a window created
  * between the list and the wait), else a new window.

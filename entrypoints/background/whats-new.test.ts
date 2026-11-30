@@ -11,7 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WHATS_NEW_PAGE_PATH } from '../../lib/release-notes/page-path';
 import { readWhatsNewMarker, setWhatsNewOnUpdate } from '../../lib/storage/whats-new';
 import type { WindowFacts } from '../../lib/release-notes/target-window';
-import { openWhatsNewTab, registerWhatsNew, type WhatsNewTabApi } from './whats-new';
+import {
+  openWhatsNewPage,
+  openWhatsNewTab,
+  registerWhatsNew,
+  type WhatsNewTabApi
+} from './whats-new';
 
 /** A tab API double over fixed windows. */
 function tabApi(
@@ -109,6 +114,29 @@ describe('openWhatsNewTab', () => {
     const double = tabApi(NORMAL);
     double.createTab.mockRejectedValueOnce(new Error('refused'));
     await expect(openWhatsNewTab(URL, double.api)).rejects.toThrow('refused');
+  });
+});
+
+describe('openWhatsNewPage', () => {
+  it('opens the page without a floor, so it leads with the installed release', async () => {
+    vi.spyOn(fakeBrowser.runtime, 'getURL').mockImplementation(
+      (path: string) => `chrome-extension://id${path}`
+    );
+    const double = tabApi(NORMAL);
+    await openWhatsNewPage(double.api);
+    expect(double.createTab).toHaveBeenCalledExactlyOnceWith(
+      `chrome-extension://id${WHATS_NEW_PAGE_PATH}`,
+      NORMAL.id
+    );
+  });
+
+  it('rejects as the browser does (the menu logs it)', async () => {
+    vi.spyOn(fakeBrowser.runtime, 'getURL').mockImplementation(
+      (path: string) => `chrome-extension://id${path}`
+    );
+    const double = tabApi(NORMAL);
+    double.createTab.mockRejectedValueOnce(new Error('refused'));
+    await expect(openWhatsNewPage(double.api)).rejects.toThrow('refused');
   });
 });
 

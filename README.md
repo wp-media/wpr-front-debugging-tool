@@ -11,7 +11,7 @@ Browser extension that shows how the [WP Rocket](https://wp-rocket.me) WordPress
 - **Beacon Tester** and **LCP & Vitals**: run WP Rocket's own beacon with every site side effect removed, and break down this visit's Largest Contentful Paint and Core Web Vitals.
 - **Side By Side**: the cached page next to its cache-bypassed version (desktop or mobile), or both in PageSpeed Insights.
 - **On the page**: a draggable detection widget, a status dot on the toolbar icon (green: served from cache, blue: active but not cached, grey: not detected), and a **command palette** (Alt/⌥+K by default, a toolbar click or the right-click menu) listing every on-page action.
-- **What's new** page, opened once after an update that announces one. System / Light / Dark appearance on every surface, injected UIs included.
+- **What's new** page, opened once after an update that announces one, and from the toolbar icon's right-click menu. System / Light / Dark appearance on every surface, injected UIs included.
 
 ## Screenshots
 
