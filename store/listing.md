@@ -1,6 +1,6 @@
 # Store listing copy — WPR Front Debugging Tool 3.0.0
 
-Single source for every store's listing text and dashboard fields (Chrome Web Store, Firefox AMO; Edge Add-ons post-release). Specs, limits and asset status: [README.md](README.md). Privacy policy: [privacy-policy.md](privacy-policy.md). Status: **draft — owner approval pending**. Publisher: WP Media. Re-check every claim against the code after any feature change.
+Single source for every store's listing text and dashboard fields (Chrome Web Store, Firefox AMO; Edge Add-ons post-release). Specs, limits and asset status: [README.md](README.md). Privacy policy: [privacy-policy.md](privacy-policy.md). Status: **approved**. Publisher: WP Media. Re-check every claim against the code after any feature change.
 
 ## Name
 
