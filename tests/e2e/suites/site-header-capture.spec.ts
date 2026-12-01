@@ -18,6 +18,12 @@
  *   pages (every URL with an uncached query, incl. `?nowprocket=1` and
  *   first-hit flagged URLs) carry three `Link` rows.
  * - the fixture server answers `cache-control: no-store` on everything.
+ * - right after a purge (the site's `up.sh`) the first `/fdt/` hit is the
+ *   WordPress render (three `Link` rows) and the browser keeps that response
+ *   in its HTTP cache: a later visit revalidates it (`304`) and renders it
+ *   with its stored `Link` rows. So the suite stores WP Rocket's copy before
+ *   any browser visit, and the no-`Link` assert first proves its page is
+ *   that copy (the `cached@` footer stamp).
  */
 
 import type { Page } from '@playwright/test';
@@ -80,7 +86,31 @@ const rowValue = (rows: TimedRows['rows'], name: string): string | undefined =>
 /** The headers whose presence/absence distinguishes the two serve paths. */
 const SITE_URL_NO_LINK = `${SITE_URL}/fdt/`;
 
+/** WP Rocket's footer stamp on a page served from its stored copy. */
+const STORED_COPY_STAMP = /Debug: cached@\d+/;
+
+/**
+ * Make WP Rocket store its copy of a page before any browser visit: request
+ * it (outside the browser, so no HTTP-cache entry) until it answers the
+ * stored copy — the first request after a purge renders and stores it.
+ *
+ * @param url The site URL.
+ * @throws {Error} When three requests never answer the stored copy.
+ */
+async function storeCachedCopy(url: string): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url, { headers: { 'User-Agent': 'fdt-header-capture-warmup' } });
+    const body = await response.text();
+    if (response.status === 200 && STORED_COPY_STAMP.test(body)) return;
+  }
+  throw new Error(`${url} never answered WP Rocket's stored copy (no cached@ stamp) in 3 requests`);
+}
+
 test.describe('site header capture', () => {
+  test.beforeAll(async () => {
+    await storeCachedCopy(SITE_URL_NO_LINK);
+  });
+
   test('real main-frame responses are captured and served as validated row pairs', async ({
     extension
   }) => {
@@ -138,6 +168,13 @@ test.describe('site header capture', () => {
         .sendToTab<{ pageHeaders: { name: string }[] | null } | null>(sitePage.tabId, 'getFdtData')
         .then((fdt) => fdt?.pageHeaders ?? null);
 
+    expect(
+      STORED_COPY_STAMP.test(
+        // The stamp is a comment after `</html>`: a document child, not in `content()`.
+        await sitePage.page.evaluate(() => new XMLSerializer().serializeToString(document))
+      ),
+      'the page under test is WP Rocket’s stored copy'
+    ).toBe(true);
     expect(hasLinkRow(await pullSiteRows()), 'the cache-served page carries no Link rows').toBe(
       false
     );
