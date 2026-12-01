@@ -2,7 +2,7 @@
 
 User-facing changes per store release ([Semantic Versioning](https://semver.org)). The in-extension What's new page (`lib/release-notes/`) and the store copy ([`store/listing.md`](store/listing.md)) say the same in fewer words; keep all three in step.
 
-## 3.0.0 — unreleased
+## 3.0.0 — 2026-11-30
 
 A rebuilt, faster tool that replaces 2.2.5 in place (settings carry over; no data migration needed). Minimum browsers: Chrome 145 (and other Chromium-based browsers at that engine), Firefox 150.
 
