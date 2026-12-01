@@ -82,6 +82,7 @@ import type { BeaconTestReply, BeaconTestRequest } from './beacon-test';
 import type { LcpAnalysisReply, LcpAnalysisRequest } from './lcp-analysis';
 import type { ScriptRuntimeReply } from './script-runtime';
 import type { CurrentVisitVitalsReply } from './current-visit-vitals';
+import type { PageHeadersAsk } from './page-headers';
 import type { DataConsentAnswer, DataConsentAsk, DataConsentReply } from './data-consent';
 
 export interface ProtocolMap {
@@ -89,9 +90,10 @@ export interface ProtocolMap {
    * Content script → background: the sender's main-frame header capture
    * (bounded rows + truncation mark). Both ends ship in one build and nothing
    * persists the reply, so its shape moved from the bare row list to the
-   * capture object to carry the list-level mark.
+   * capture object to carry the list-level mark. The ask names the asking
+   * document (`./page-headers`): only that document's capture answers.
    */
-  getPageHeaders(): PageHeaderCapture | null;
+  getPageHeaders(data: PageHeadersAsk): PageHeaderCapture | null;
   /** Devtools → tab content script: warm up processing (idempotent). */
   processPageData(): boolean;
   /** Devtools → tab content script: everything the panel renders. */

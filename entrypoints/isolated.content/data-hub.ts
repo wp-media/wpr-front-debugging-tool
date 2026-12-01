@@ -31,6 +31,8 @@ import {
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { onMessage, sendMessage } from '../../lib/messaging/index';
 import { windowMessenger } from '../../lib/messaging/window-bridge';
+import { askPageHeaders } from '../../lib/messaging/page-headers';
+import { logAskMiss } from '../../lib/messaging/bounded-ask';
 import { ERROR_WORD_LIMIT, parseErrorWords } from '../../lib/messaging/validate';
 import {
   boundPreloadedResources,
@@ -377,17 +379,17 @@ export function setupDataHub(ctx: ContentScriptContext): void {
     pageCookies = { names: sampleCookieNames(document.cookie), capturedAt: Date.now() };
   };
 
+  // Read at setup (document start): page scripts have not run yet, so this
+  // is the URL the document was served under — the key its capture is
+  // stored with — not one a History API call rewrote since.
+  const documentUrl = window.location.href;
   const fetchHeaders = async (): Promise<void> => {
-    try {
-      const capture = await sendMessage('getPageHeaders');
-      if (ctx.isInvalid) return;
-      headerCapture = capture;
-    } catch (error) {
-      // Background missing or failing is not a page problem; the panel
-      // renders "no headers" for null, so this degrades explicitly.
-      if (ctx.isInvalid) return;
-      log.warn('Fetching the page headers failed', error instanceof Error ? error.message : error);
-    }
+    const outcome = await askPageHeaders((ask) => sendMessage('getPageHeaders', ask), documentUrl);
+    if (ctx.isInvalid) return;
+    // A miss (background missing, failing or silent) is not a page problem:
+    // the panel renders "no headers" for null, so this degrades explicitly.
+    if (outcome.kind === 'reply') headerCapture = outcome.reply.capture;
+    else logAskMiss(log, 'Fetching the page headers', outcome);
   };
 
   const notifyPanel = (): void => {

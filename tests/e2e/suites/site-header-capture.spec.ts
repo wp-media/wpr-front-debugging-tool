@@ -18,15 +18,99 @@
  *   pages (every URL with an uncached query, incl. `?nowprocket=1` and
  *   first-hit flagged URLs) carry three `Link` rows.
  * - the fixture server answers `cache-control: no-store` on everything.
+ * - right after a purge (the site's `up.sh`) the first `/fdt/` hit is the
+ *   WordPress render (three `Link` rows) and the browser keeps that response
+ *   in its HTTP cache: a later visit revalidates it (`304`) and renders it
+ *   with its stored `Link` rows. So the suite stores WP Rocket's copy before
+ *   any browser visit, and the no-`Link` assert first proves its page is
+ *   that copy (the `cached@` footer stamp).
  */
 
-import { expect, openFixturePage, test } from '../helpers/extension';
+import type { Page } from '@playwright/test';
+
+import { PAGE_HEADERS_WAIT_MS } from '../../../lib/messaging/page-headers';
+import { expect, openFixturePage, test, type ExtensionDriver } from '../helpers/extension';
 import { openSitePage, SITE_URL } from '../helpers/site';
+import {
+  applyButton,
+  DELAY,
+  openBuilder,
+  reloadThroughSession,
+  typeRow
+} from '../helpers/exclusion-overlay';
+
+/**
+ * An answer this soon after DOMContentLoaded skipped the in-flight wait: the
+ * content script asks at DOMContentLoaded and a held ask answers no earlier
+ * than the wait later, so the old path can never measure under it, whatever
+ * the machine's load (measured 11–17 ms on these pages when idle).
+ */
+const PROMPT_ANSWER_MS = PAGE_HEADERS_WAIT_MS;
+
+/** A tab's served rows and how long after its DOMContentLoaded they were answered. */
+interface TimedRows {
+  rows: { name: string; value?: string }[] | null;
+  afterDclMs: number;
+}
+
+/**
+ * Pull the tab's served rows as soon as the page reaches DOMContentLoaded
+ * (when the content script asks for them; the pull joins that same ask),
+ * timed on the page's own clock from DOMContentLoaded to after the reply —
+ * the round trips only lengthen it, so a short span is proof.
+ *
+ * @param extension The driver.
+ * @param page The tab's page.
+ * @param tabId The tab.
+ */
+async function timedRows(
+  extension: ExtensionDriver,
+  page: Page,
+  tabId: number
+): Promise<TimedRows> {
+  await page.waitForLoadState('domcontentloaded');
+  const fdt = await extension.sendToTab<{
+    pageHeaders: { name: string; value?: string }[] | null;
+  } | null>(tabId, 'getFdtData');
+  const afterDclMs = await page.evaluate(() => {
+    const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    return performance.now() - (entry?.domContentLoadedEventStart ?? 0);
+  });
+  return { rows: fdt?.pageHeaders ?? null, afterDclMs };
+}
+
+/** A row's value by (case-insensitive) name. */
+const rowValue = (rows: TimedRows['rows'], name: string): string | undefined =>
+  rows?.find((row) => row.name.toLowerCase() === name)?.value;
 
 /** The headers whose presence/absence distinguishes the two serve paths. */
 const SITE_URL_NO_LINK = `${SITE_URL}/fdt/`;
 
+/** WP Rocket's footer stamp on a page served from its stored copy. */
+const STORED_COPY_STAMP = /Debug: cached@\d+/;
+
+/**
+ * Make WP Rocket store its copy of a page before any browser visit: request
+ * it (outside the browser, so no HTTP-cache entry) until it answers the
+ * stored copy — the first request after a purge renders and stores it.
+ *
+ * @param url The site URL.
+ * @throws {Error} When three requests never answer the stored copy.
+ */
+async function storeCachedCopy(url: string): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(url, { headers: { 'User-Agent': 'fdt-header-capture-warmup' } });
+    const body = await response.text();
+    if (response.status === 200 && STORED_COPY_STAMP.test(body)) return;
+  }
+  throw new Error(`${url} never answered WP Rocket's stored copy (no cached@ stamp) in 3 requests`);
+}
+
 test.describe('site header capture', () => {
+  test.beforeAll(async () => {
+    await storeCachedCopy(SITE_URL_NO_LINK);
+  });
+
   test('real main-frame responses are captured and served as validated row pairs', async ({
     extension
   }) => {
@@ -84,6 +168,13 @@ test.describe('site header capture', () => {
         .sendToTab<{ pageHeaders: { name: string }[] | null } | null>(sitePage.tabId, 'getFdtData')
         .then((fdt) => fdt?.pageHeaders ?? null);
 
+    expect(
+      STORED_COPY_STAMP.test(
+        // The stamp is a comment after `</html>`: a document child, not in `content()`.
+        await sitePage.page.evaluate(() => new XMLSerializer().serializeToString(document))
+      ),
+      'the page under test is WP Rocket’s stored copy'
+    ).toBe(true);
     expect(hasLinkRow(await pullSiteRows()), 'the cache-served page carries no Link rows').toBe(
       false
     );
@@ -189,5 +280,79 @@ test.describe('site header capture', () => {
     expect(floodFdt?.pageHeaders, 'the capture kept exactly the row cap').toHaveLength(256);
     expect(floodFdt?.pageHeadersTruncated, 'the bounded capture is labeled').toBe(true);
     await floodPage.page.close();
+  });
+
+  test('a link served from the speculation-rules prefetch answers its own rows at once', async ({
+    extension
+  }) => {
+    // WordPress core's conservative prefetch fires on pointerdown: holding the
+    // press lets the prefetch finish, so the release navigates from it.
+    // Chromium reports both the prefetch and the prefetch-served navigation
+    // as the tab's main-frame request + response, so the capture lands.
+    const site = await openSitePage(extension, `${SITE_URL}/`);
+    const link = site.page.locator(`a[href="${SITE_URL}/sample-page/"]`).first();
+    await link.hover();
+    await site.page.mouse.down();
+    await site.page.waitForTimeout(1_500);
+    await site.page.mouse.up();
+    await site.page.waitForURL(`${SITE_URL}/sample-page/`, { waitUntil: 'domcontentloaded' });
+    expect(
+      await site.page.evaluate(
+        () =>
+          // Newer than the DOM typings in use.
+          (performance.getEntriesByType('navigation')[0] as unknown as { deliveryType?: string })
+            .deliveryType
+      ),
+      'the navigation was served from the prefetch'
+    ).toBe('navigational-prefetch');
+    const served = await timedRows(extension, site.page, site.tabId);
+    expect(rowValue(served.rows, 'server')?.startsWith('Apache'), 'its own rows').toBe(true);
+    expect(served.afterDclMs, 'answered without the in-flight wait').toBeLessThan(PROMPT_ANSWER_MS);
+    await site.page.close();
+  });
+
+  test("a navigation the site's service worker answers gets no rows at once, never the previous page's", async ({
+    extension
+  }) => {
+    // Neither navigation gives the tab a main-frame response event: one is
+    // built by the worker, the other fetched by it (a worker request).
+    const host = await openFixturePage(extension, '/header-capture-sw/index.html');
+    await host.page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (navigator.serviceWorker.controller === null) {
+        await new Promise((resolve) => {
+          navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+        });
+      }
+    });
+    const hostRows = await timedRows(extension, host.page, host.tabId);
+    expect(rowValue(hostRows.rows, 'cache-control'), 'the host page has its own rows').toBe(
+      'no-store'
+    );
+    for (const leaf of ['synthetic.html', 'passthrough.html']) {
+      await host.page.goto(new URL(leaf, host.page.url()).href, { waitUntil: 'domcontentloaded' });
+      const served = await timedRows(extension, host.page, host.tabId);
+      expect(served.rows, `${leaf}: no rows (none were captured for it)`).toBeNull();
+      expect(served.afterDclMs, `${leaf}: answered at once`).toBeLessThan(PROMPT_ANSWER_MS);
+    }
+    await host.page.close();
+  });
+
+  test('a page Apply reloads through an Exclusion Builder session keeps its own rows', async ({
+    extension
+  }) => {
+    // Chromium's session fulfils the rewritten document over CDP `Fetch`:
+    // the tab still gets that response's request + response events.
+    const { page, tabId } = await openBuilder(extension, '/exclusion/delayed.html');
+    await typeRow(page, DELAY, 'jquery-ui');
+    await page.keyboard.press('Tab');
+    expect(await reloadThroughSession(page, () => applyButton(page).click())).toBe('Applied');
+    const served = await timedRows(extension, page, tabId);
+    expect(rowValue(served.rows, 'cache-control'), 'the rewritten page has its rows').toBe(
+      'no-store'
+    );
+    expect(served.afterDclMs, 'answered without the in-flight wait').toBeLessThan(PROMPT_ANSWER_MS);
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await page.close();
   });
 });

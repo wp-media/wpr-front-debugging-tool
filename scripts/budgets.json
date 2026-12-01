@@ -522,7 +522,7 @@
     "build": "firefox-mv2",
     "globs": ["background.js"],
     "maxKb": {
-      "raw": 254.6
+      "raw": 263.8
     },
     "required": true,
     "mustNotContain": [
