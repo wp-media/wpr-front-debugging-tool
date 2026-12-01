@@ -5,6 +5,7 @@
  * corpus row stays fast on adversarial inputs.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { timeRun } from '../../vitest.shared';
 import {
   analysisWorkBudget,
   analyzeRegexRisk,
@@ -430,27 +431,36 @@ describe('robustness', () => {
 });
 
 describe('accepted rows stay fast on adversarial input', () => {
-  it('runs every accepted corpus row against hostile subjects within a smoke ceiling', () => {
-    const subjects = [
-      'a'.repeat(5_000),
-      `${'a'.repeat(5_000)}!`,
-      `${'ab'.repeat(2_500)}!`,
-      `${'-a'.repeat(2_500)}!`,
-      `${'1.'.repeat(2_500)}x`,
-      'x/'.repeat(2_500),
-      ' '.repeat(5_000),
-      `<script type="rocketlazyloadscript" data-rocket-src="${'a'.repeat(2_000)}">`
-    ];
-    const started = performance.now();
-    for (const row of SAFE_CORPUS) {
-      const regex = new RegExp(row);
-      for (const subject of subjects) regex.test(subject);
-    }
-    // Smoke ceiling only: an exponential row would run for minutes on these
-    // 5 000-unit subjects. Local ≈ 0.33 s; 2.3 s under coverage on throttled
-    // (background-QoS) cores — 10 s stays robust on a shared CI runner.
-    expect(performance.now() - started).toBeLessThan(10_000);
-  });
+  /** The corpus pass's hang guard (ms). */
+  const CORPUS_HANG_GUARD_MS = 60_000;
+
+  it(
+    'runs every accepted corpus row against hostile subjects under a hang guard',
+    () => {
+      const subjects = [
+        'a'.repeat(5_000),
+        `${'a'.repeat(5_000)}!`,
+        `${'ab'.repeat(2_500)}!`,
+        `${'-a'.repeat(2_500)}!`,
+        `${'1.'.repeat(2_500)}x`,
+        'x/'.repeat(2_500),
+        ' '.repeat(5_000),
+        `<script type="rocketlazyloadscript" data-rocket-src="${'a'.repeat(2_000)}">`
+      ];
+      const { ms } = timeRun(() => {
+        for (const row of SAFE_CORPUS) {
+          const regex = new RegExp(row);
+          for (const subject of subjects) regex.test(subject);
+        }
+      });
+      // Hang guard only: an exponential (or cubic) row would run for hours on
+      // these 5 000-unit subjects; quadratic `.*` rows are legitimate, so no
+      // scaling ratio applies. Local ≈ 0.34 s; 4.1 s under coverage on
+      // throttled (background-QoS) cores, hence ≥ 10× that.
+      expect(ms).toBeLessThan(CORPUS_HANG_GUARD_MS);
+    },
+    CORPUS_HANG_GUARD_MS + 30_000
+  );
 });
 
 describe('the risk memo', () => {

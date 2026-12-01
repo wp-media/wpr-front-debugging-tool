@@ -6,6 +6,7 @@
  * quotes, `<` in text, malformed attribute soup) must terminate cleanly.
  */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import { isEndTag, scanTags, scanTokens } from './html-scan';
 
 describe('scanTags — ordinary documents', () => {
@@ -173,18 +174,24 @@ describe('scanTags — hostile inputs terminate cleanly', () => {
     expect(scanTags(html).map((tag) => tag.attrs[0]?.value)).toEqual(['1', '2', '3', '4']);
   });
 
-  it('scans a comment-heavy 4 MiB page in linear time (no closer re-search per comment)', () => {
-    let html = '<html><head></head><body>';
-    for (let index = 0; html.length < 4 * 1024 * 1024; index++) {
-      html += `<!-- c${String(index)} --><p>t</p><script>var a=1;</script>\n`;
-    }
-    const started = performance.now();
-    const tags = scanTags(`${html}</body></html>`);
-    const elapsed = performance.now() - started;
-    expect(tags.length).toBeGreaterThan(100_000);
-    // Measured ~0.1 s; re-searching the absent `--!>` per comment took seconds.
-    expect(elapsed).toBeLessThan(1_000);
-  });
+  it(
+    'scans a comment-heavy page in linear time, 1 → 4 MiB (no closer re-search per comment)',
+    () => {
+      /** A comment-heavy page of about `size` characters. */
+      const page = (size: number): string => {
+        let html = '<html><head></head><body>';
+        for (let index = 0; html.length < size; index++) {
+          html += `<!-- c${String(index)} --><p>t</p><script>var a=1;</script>\n`;
+        }
+        return `${html}</body></html>`;
+      };
+      // Re-searching the absent `--!>` per comment took seconds at 4 MiB.
+      const scaling = linearScaling(page, scanTags);
+      expect(scaling.violation).toBeUndefined();
+      expect(scaling.output?.length).toBeGreaterThan(100_000);
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
   it('closes the empty-comment spellings `<!-->` and `<!--->` immediately', () => {
     for (const [closer, source] of [

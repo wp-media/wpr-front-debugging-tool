@@ -1,5 +1,6 @@
 /** Run preparation (compile once, all problems), style decisions, and the CSS build. */
 import { describe, expect, it, vi } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import { LAZY_RENDER_INLINE_CSS_ID } from '../wp-rocket/constants';
 import { DEFAULT_RUCSS_TESTER_CONFIG, type RucssTesterConfig } from './config';
 import {
@@ -335,18 +336,24 @@ describe('buildRucssCss', () => {
     });
   });
 
-  it('refuses before building the output, so a huge expansion never allocates', () => {
-    // Native replace would build 1 MiB × 1 MiB characters (past the engine's string limit).
-    const css = 'a'.repeat(1024 * 1024);
-    const started = performance.now();
-    const result = buildRucssCss(
-      css,
-      plan({ replacements: [{ search: 'a', replacement: 'x'.repeat(1024 * 1024) }] })
-    );
-    expect(result).toEqual({ ok: false, problem: 'oversize', index: 0 });
-    // Counting only: far below the time a 1 Ti-character build would take.
-    expect(performance.now() - started).toBeLessThan(2000);
-  });
+  it(
+    'refuses before building the output, so a huge expansion never allocates',
+    () => {
+      // `size` characters each way: native replace would build size² characters
+      // (past the engine's string limit at 1 MiB); counting stays linear.
+      const scaling = linearScaling(
+        (size) => ({
+          css: 'a'.repeat(size),
+          pairs: plan({ replacements: [{ search: 'a', replacement: 'x'.repeat(size) }] })
+        }),
+        ({ css, pairs }) => buildRucssCss(css, pairs),
+        { ...LINEAR_SCALING, size: 256 * 1024 }
+      );
+      expect(scaling.output).toEqual({ ok: false, problem: 'oversize', index: 0 });
+      expect(scaling.violation).toBeUndefined();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
   it.each([
     ['$&$&', 'ab', 'abab'],

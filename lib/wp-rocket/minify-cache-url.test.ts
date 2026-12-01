@@ -9,6 +9,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  LINEAR_SCALING_TIMEOUT_MS,
+  RELATIVE_COST_TIMEOUT_MS,
+  linearScaling,
+  relativeCost
+} from '../../vitest.shared';
 import { FIXTURE_DIR, FIXTURES } from '../detection/fixtures/corpus';
 import { hasMinifiedCacheUrl, type MinifiedAssetExtension } from './minify-cache-url';
 
@@ -194,35 +200,73 @@ describe('hasMinifiedCacheUrl — cost on hostile input', () => {
     return 'cache/min/1/a'.repeat(Math.ceil(length / 13)).slice(0, length);
   }
 
-  it('rejects a 256 KiB hostile URL fast (original grammar: ~0.9 s at 4 KiB)', () => {
-    // Without the extension, and with it only past the line's end (every
-    // directory then has a candidate extension to rule out).
-    const urls = [hostile(256 * 1024), `${hostile(256 * 1024)}\njs css`];
-    for (const url of urls) {
-      for (const extension of EXTENSIONS) {
-        const start = performance.now();
-        expect(hasMinifiedCacheUrl(url, extension)).toBe(false);
-        // Linear: < 1 ms on Node 24 (the lazy regex form: ~1.1 s); the bound only catches a regression.
-        expect(performance.now() - start).toBeLessThan(150);
+  /** The check's ceiling as a multiple of {@link readOnce} over the same URLs. */
+  const MAX_READS = 1;
+
+  it(
+    'rejects a hostile URL in linear time, 1 → 4 MiB (original grammar: ~0.9 s at 4 KiB)',
+    () => {
+      // Without the extension, and with it only past the line's end (every
+      // directory then has a candidate extension to rule out).
+      const shapes: ((size: number) => string)[] = [hostile, (size) => `${hostile(size)}\njs css`];
+      for (const shape of shapes) {
+        for (const extension of EXTENSIONS) {
+          const scaling = linearScaling(shape, (url) => hasMinifiedCacheUrl(url, extension));
+          expect(scaling.violation, extension).toBeUndefined();
+          expect(scaling.output).toBe(false);
+        }
       }
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
+
+  it(
+    'stays linear across many lines, long digit runs and an early extension (1 → 4 MiB)',
+    () => {
+      const shapes: ((size: number) => string)[] = [
+        (size) => 'cache/min/1/a\n'.repeat(Math.floor(size / 14)),
+        (size) => `cache/min/${'1'.repeat(size)}`,
+        (size) => `js${'cache/min/1/a'.repeat(Math.floor(size / 13))}`
+      ];
+      for (const shape of shapes) {
+        const scaling = linearScaling(shape, (url) => hasMinifiedCacheUrl(url, 'js'));
+        expect(scaling.violation, shape(14).slice(0, 14)).toBeUndefined();
+        expect(scaling.output).toBe(false);
+      }
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
+
+  /**
+   * One plain JavaScript read of `url` (counts its `/`): the machine's own
+   * yardstick — no check can reject a URL without reading it.
+   *
+   * @param url The URL.
+   * @returns Its slash count (returned so the loop is not optimised away).
+   */
+  function readOnce(url: string): number {
+    let slashes = 0;
+    for (let index = 0; index < url.length; index++) {
+      if (url.charCodeAt(index) === 47) slashes++;
     }
-  });
+    return slashes;
+  }
 
-  it('stays linear across many lines, long digit runs and an early extension', () => {
-    const lines = 'cache/min/1/a\n'.repeat(20_000);
-    const digits = `cache/min/${'1'.repeat(200_000)}`;
-    const extensionEarly = `js${'cache/min/1/a'.repeat(20_000)}`;
-    const start = performance.now();
-    expect(hasMinifiedCacheUrl(lines, 'js')).toBe(false);
-    expect(hasMinifiedCacheUrl(digits, 'js')).toBe(false);
-    expect(hasMinifiedCacheUrl(extensionEarly, 'js')).toBe(false);
-    expect(performance.now() - start).toBeLessThan(150);
-  });
-
-  it('rejects 5000 long non-matching URLs fast (original grammar: ~0.5 s)', () => {
-    const url = `https://example.com/wp-content/cache/min/1/${'a'.repeat(400)}.txt`;
-    const start = performance.now();
-    for (let i = 0; i < 5000; i++) hasMinifiedCacheUrl(url, 'js');
-    expect(performance.now() - start).toBeLessThan(100);
-  });
+  it(
+    'rejects 5000 long non-matching URLs at a few plain reads of them (original grammar: ~0.5 s)',
+    () => {
+      const url = `https://example.com/wp-content/cache/min/1/${'a'.repeat(400)}.txt`;
+      const cost = relativeCost(
+        () => {
+          for (let i = 0; i < 5000; i++) hasMinifiedCacheUrl(url, 'js');
+        },
+        () => {
+          for (let i = 0; i < 5000; i++) readOnce(url);
+        },
+        MAX_READS
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });

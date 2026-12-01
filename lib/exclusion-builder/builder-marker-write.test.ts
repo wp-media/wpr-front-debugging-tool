@@ -4,6 +4,7 @@
  * when a feature changed the document), idempotence, and its cost.
  */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import { BUILDER_MARKER_META_NAME } from '../wp-rocket/constants';
 import {
   builderFactOf,
@@ -197,27 +198,26 @@ describe('writeBuilderMarker', () => {
     expect(markerCount(once)).toBe(1);
   });
 
-  it('stays linear in the document size (ratio-bounded, no wall-clock ceiling)', () => {
-    const chunk = `<div class="c"><img src="a.jpg" alt="a"><p>${'text '.repeat(20)}</p></div>`;
-    /** A page of about `mib` MiB. */
-    const sized = (mib: number): string =>
-      page('<title>t</title>', chunk.repeat(Math.ceil((mib * 1024 * 1024) / chunk.length)));
-    /** Best of three runs (ms), so one scheduler hiccup cannot decide. */
-    const best = (html: string): number => {
-      let fastest = Number.POSITIVE_INFINITY;
-      for (let run = 0; run < 3; run++) {
-        const started = performance.now();
-        expect(markerCount(writeBuilderMarker(html, note))).toBe(1);
-        fastest = Math.min(fastest, performance.now() - started);
-      }
-      return fastest;
-    };
-    const small = best(sized(1));
-    const large = best(sized(4));
-    // 4× the input: linear is ~4×; quadratic would be ~16×. A generous
-    // ceiling (plus a 5 ms floor for timer noise) still catches the latter.
-    expect(large).toBeLessThan(10 * Math.max(small, 5));
-  });
+  it(
+    'stays linear in the document size, 1 → 4 MiB (ratio-bounded, no wall-clock ceiling)',
+    () => {
+      const chunk = `<div class="c"><img src="a.jpg" alt="a"><p>${'text '.repeat(20)}</p></div>`;
+      /** A page of about `size` characters. */
+      const sized = (size: number): string =>
+        page('<title>t</title>', chunk.repeat(Math.ceil(size / chunk.length)));
+      // Linear is ~4×, quadratic ~16×; a 5 ms floor absorbs timer noise.
+      const scaling = linearScaling(
+        sized,
+        (html) => {
+          // Every run, both sizes, writes exactly one marker.
+          expect(markerCount(writeBuilderMarker(html, note))).toBe(1);
+        },
+        { ...LINEAR_SCALING, floorMs: 5 }
+      );
+      expect(scaling.violation).toBeUndefined();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
   it('removes a served copy whose name is spelled with character references', () => {
     const spelled = [

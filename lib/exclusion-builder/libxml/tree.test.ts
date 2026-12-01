@@ -3,6 +3,7 @@
  * parse of the same markup (PHP `DOMDocument`, WP Rocket's flags).
  */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../../vitest.shared';
 import { scanTokens } from '../html-scan';
 import { buildLibxmlTree, type TreeElement } from './tree';
 
@@ -52,22 +53,25 @@ describe('buildLibxmlTree — libxml 2.9.13 shapes (measured)', () => {
     expect(tree.rootChildren.map((element) => element.containsUse)).toEqual([true, false]);
   });
 
-  it('stays linear on end tags that cannot close anything', () => {
-    // Unclosed elements under a stack of end tags that are not open (or are
-    // blocked by a higher-priority element): each must resolve without
-    // scanning the stack.
-    const n = 60_000;
-    const pages = [
-      `<body><div id="a">${'<span>'.repeat(n)}${'</div>'.repeat(n)}</body>`,
-      `<body><div id="a">${'<span>'.repeat(n)}${'</p>'.repeat(n)}</body>`,
-      `<body><b><td>${'<span>'.repeat(n)}${'</b>'.repeat(n)}</body>`
-    ];
-    for (const page of pages) {
-      const tokens = scanTokens(page);
-      const started = performance.now();
-      buildLibxmlTree(tokens);
-      // Generous: a quadratic scan takes seconds here, the linear one milliseconds.
-      expect(performance.now() - started).toBeLessThan(1_000);
-    }
-  });
+  it(
+    'stays linear on end tags that cannot close anything',
+    () => {
+      // Unclosed elements under a stack of end tags that are not open (or are
+      // blocked by a higher-priority element): each must resolve without
+      // scanning the stack. `n` elements, then `n` end tags (15 000 → 60 000).
+      const pages: ((n: number) => string)[] = [
+        (n) => `<body><div id="a">${'<span>'.repeat(n)}${'</div>'.repeat(n)}</body>`,
+        (n) => `<body><div id="a">${'<span>'.repeat(n)}${'</p>'.repeat(n)}</body>`,
+        (n) => `<body><b><td>${'<span>'.repeat(n)}${'</b>'.repeat(n)}</body>`
+      ];
+      for (const page of pages) {
+        const scaling = linearScaling((n) => scanTokens(page(n)), buildLibxmlTree, {
+          ...LINEAR_SCALING,
+          size: 15_000
+        });
+        expect(scaling.violation, page(1)).toBeUndefined();
+      }
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });

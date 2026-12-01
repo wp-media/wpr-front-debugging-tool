@@ -5,6 +5,7 @@
  * tested anything.
  */
 import { describe, expect, it } from 'vitest';
+import { timeRun } from '../../vitest.shared';
 import {
   isPrintable,
   parseDbUpdateResult,
@@ -1145,12 +1146,12 @@ describe('sparse arrays: holes reject, count caps bound the work', () => {
     const sparse: string[] = ['x'];
     sparse.length = 2 ** 29;
     const cloned = structuredClone(sparse);
-    const start = performance.now();
-    expect(parse(cloned)).toBeNull();
+    const { ms, output } = timeRun(() => parse(cloned));
+    expect(output).toBeNull();
     // Cap-first is O(1) (well under 1 ms); an index walk over 2^29 slots
     // takes seconds — 1 s sits far from both, so it cannot flake, and a
     // regression fails here instead of hanging (2^32−1 would take ~1 min).
-    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(ms).toBeLessThan(1_000);
   });
 
   it.each([

@@ -3,6 +3,7 @@
  * throws, default timer; the deadline-only retry) and the declared host bounds' arithmetic.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { RELATIVE_COST, RELATIVE_COST_TIMEOUT_MS, relativeCost } from '../../vitest.shared';
 import type { ScheduleTimer } from '../messaging/bounded-ask';
 import { EMPTY_EXCLUSION_SET, type ExclusionSet } from '../exclusion-builder/set';
 import { analysisWorkBudget, analyzeRegexRisk } from '../exclusion-builder/regex-risk';
@@ -526,33 +527,86 @@ describe('prevalidation CPU', () => {
     expect(PREVALIDATION_CPU_BOUND_MS).toBeGreaterThanOrEqual(10 * measuredWorstMs);
   });
 
-  it('links work to time: the heaviest shape costs a bounded number of ns per unit', () => {
-    // Work is the gate; this pins its exchange rate. 15× the declared rate
-    // absorbs v8 coverage on a shared CI runner (~8–11× slower than the
-    // development machine) — a step left uncharged would blow through it.
-    const set = capSizedSet(
-      (row, index) => `${escape(0x3000 + 2 * (row * 400 + index))}?`,
-      ['(?i:(?:\\u00ff', ')*)']
-    );
-    const rows = [...set.rows.delayJs, ...set.rows.deferJs];
-    analyzeRegexRisk('(?i:a)'); // build the one-time case index outside the timing
-    const started = performance.now();
-    const work = rows.reduce((total, row) => total + analyzeRegexRisk(row).work, 0);
-    const nsPerUnit = ((performance.now() - started) * 1e6) / work;
-    expect(work).toBeGreaterThan(PREVALIDATION_WORK_BOUND / 3);
-    expect(nsPerUnit).toBeLessThan(15 * PREVALIDATION_NS_PER_WORK_UNIT);
-  });
+  /** A set's rows, both features. */
+  const rowsOf = (set: ExclusionSet): string[] => [...set.rows.delayJs, ...set.rows.deferJs];
 
-  it('smoke: a cap-sized adversarial set prevalidates far inside a generous ceiling', () => {
-    // Wall clock is not the gate (the work bound above is): this only catches
-    // a gross regression. 5× the declared bound absorbs v8 coverage plus a
-    // shared CI runner (measured ~11× slower than the development machine).
-    const set = capSizedSet(
-      (row, index) => `[^${escape(((row * 400 + index + 7) % 0xfffe) + 1)}]`,
-      CASE_SCOPE
-    );
-    const started = performance.now();
-    prevalidateExclusionSet(set);
-    expect(performance.now() - started).toBeLessThan(5 * PREVALIDATION_CPU_BOUND_MS);
-  });
+  /** The analysis work of every row (summed so the analysis is never optimised away). */
+  const analyzeAll = (rows: readonly string[]): number =>
+    rows.reduce((total, row) => total + analyzeRegexRisk(row).work, 0);
+
+  /**
+   * The heaviest shape's time per work unit, as a multiple of a plain
+   * shape's on the same machine. Uniform by design (measured 1.1–1.2×, with
+   * coverage, throttled or not); an uncharged step multiplies it.
+   */
+  const MAX_UNIT_COST_RATIO = 3;
+
+  /** An adversarial set's prevalidation ceiling, as a multiple of a plain set's. */
+  const MAX_PREVALIDATION_RATIO = 15;
+
+  it(
+    'links work to time: the heaviest shape costs no more per unit than a plain one',
+    () => {
+      // Work is the gate; this pins it as a faithful proxy for time on the
+      // machine at hand (the declared rate is the development machine's).
+      const heavy = rowsOf(
+        capSizedSet(
+          (row, index) => `${escape(0x3000 + 2 * (row * 400 + index))}?`,
+          ['(?i:(?:\\u00ff', ')*)']
+        )
+      );
+      const plain = rowsOf(
+        capSizedSet((row, index) => `${escape(0x100 + row * 400 + index)}|`, ['(?:', 'q)+'])
+      );
+      analyzeRegexRisk('(?i:a)'); // build the one-time case index outside the timing
+      const heavyWork = analyzeAll(heavy);
+      const plainWork = analyzeAll(plain);
+      expect(heavyWork).toBeGreaterThan(PREVALIDATION_WORK_BOUND / 3);
+      const cost = relativeCost(
+        () => analyzeAll(heavy),
+        () => analyzeAll(plain),
+        (MAX_UNIT_COST_RATIO * heavyWork) / plainWork
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
+
+  it(
+    'smoke: a cap-sized adversarial set prevalidates at a small multiple of a plain one',
+    () => {
+      // Wall clock is not the gate (the work bound above is): this only
+      // catches a gross regression on adversarial rows. Measured 4–5× a plain
+      // set of the same size (both cold), with or without coverage.
+      // Fresh sets per timed round: prevalidation memoizes row verdicts, so a
+      // repeated set would time the memo, not the work.
+      const freshSets = (
+        unitFor: (row: number, index: number, round: number) => string,
+        wrap: readonly [string, string]
+      ): (() => void) => {
+        const sets = Array.from({ length: RELATIVE_COST.runs }, (_, round) =>
+          capSizedSet((row, index) => unitFor(row, index, round), wrap)
+        );
+        let next = 0;
+        return () => {
+          prevalidateExclusionSet(sets[next++] ?? EMPTY_EXCLUSION_SET);
+        };
+      };
+      const cost = relativeCost(
+        freshSets(
+          (row, index, round) =>
+            `[^${escape(((row * 400 + index + 7 + round * 9973) % 0xfffe) + 1)}]`,
+          CASE_SCOPE
+        ),
+        freshSets(
+          (row, index, round) =>
+            `${escape(0x100 + ((row * 400 + index + round * 9973) % 0xfe00))}|`,
+          ['(?:', 'q)+']
+        ),
+        MAX_PREVALIDATION_RATIO
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });

@@ -1,7 +1,10 @@
 /**
  * Fixture corpus runner: the port engine must equal the test-only reference
  * implementation on every fixture, both outputs must still equal the last
- * reviewed expectation snapshot, and each pass must finish fast. Snapshots
+ * reviewed expectation snapshot. Speed is not asserted here: the full pass is
+ * dominated by happy-dom's parse and GC, so its time says little about the
+ * engine and flakes on loaded runners; the local `pnpm bench:detection` gate
+ * times both engines' checks on this same corpus. Snapshots
  * are committed next to the fixtures; regenerate them with
  * `WRITE_SNAPSHOTS=1 pnpm test -- lib/detection/fixtures/snapshots.test.ts`
  * after an intentional behavior change (diff review required — a snapshot
@@ -26,13 +29,7 @@ describe('fixture parity + expectations', () => {
   for (const fixture of FIXTURES) {
     it(`${fixture}: port ≡ reference ≡ reviewed snapshot`, () => {
       const html = readFileSync(join(FIXTURE_DIR, fixture), 'utf8');
-      // Time the SECOND pass: the first eats this worker's JIT warmup, which
-      // is machine- and order-dependent — exactly what a smoke bound must not
-      // measure.
-      runDetection(html);
-      const started = performance.now();
       const port = runDetection(html);
-      const elapsed = performance.now() - started;
       const reference = runReferenceDetection(html);
 
       const expectedPath = join(FIXTURE_DIR, `${fixture}.expected.json`);
@@ -55,11 +52,6 @@ describe('fixture parity + expectations', () => {
       const expected = JSON.parse(readFileSync(expectedPath, 'utf8')) as Snapshot;
       expect(port.detections).toEqual(expected.wprDetections);
       expect(port.preloadedResources).toEqual(expected.preloadedResources);
-      // Durations here measure the whole pass in the same runner as CI.
-      // This is a slowdown tripwire, not a speed gate (the checks-phase bench
-      // owns the ratio): happy-dom's parser costs tens of milliseconds on the
-      // multi-hundred-KB fixtures, so the ceiling is generous.
-      expect(elapsed, `${fixture} took ${elapsed.toFixed(1)} ms`).toBeLessThan(120);
     });
   }
 });

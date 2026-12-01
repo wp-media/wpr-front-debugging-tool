@@ -176,6 +176,16 @@ const extensionApiGlobalRestriction = extensionApiGlobals.flatMap((object) =>
   extensionApiNames.map((property) => ({ object, property, message: extensionApiMessage }))
 );
 
+// Unit tests time work only through vitest.shared.ts's machine-relative
+// helpers: a raw wall-clock delta against a fixed ceiling flakes on slow CI
+// runners (see the timing policy there).
+const rawTimingRestriction = {
+  object: 'performance',
+  property: 'now',
+  message:
+    'Time work in tests through vitest.shared.ts (linearScaling, relativeCost, timeRun): raw wall-clock ceilings flake on slow runners.'
+};
+
 // Design-system internals: Kobalte is only allowed inside components/ui/ —
 // every other surface consumes its headless primitives through the typed
 // wrappers there (see AGENTS.md dependency direction + the P5B plan row).
@@ -427,6 +437,29 @@ export default tseslint.config(
           ]
         }
       ]
+    }
+  },
+
+  // Unit tests: wall-clock reads go through the shared timing helpers (the
+  // local-only detection bench keeps its own medians). The namespace-global
+  // ban is restated for the files the shipped-code block covers (last
+  // matching config wins).
+  {
+    files: ['**/*.test.{ts,tsx}'],
+    ignores: ['lib/detection/bench/**'],
+    rules: {
+      'no-restricted-properties': ['error', rawTimingRestriction]
+    }
+  },
+  {
+    files: ['{entrypoints,components,lib,utils}/**/*.test.{ts,tsx}'],
+    ignores: [
+      'lib/detection/bench/**',
+      'entrypoints/{main-world,ua-identity}.content.ts',
+      'entrypoints/{main-world,ua-identity}/**'
+    ],
+    rules: {
+      'no-restricted-properties': ['error', ...extensionApiGlobalRestriction, rawTimingRestriction]
     }
   }
 );

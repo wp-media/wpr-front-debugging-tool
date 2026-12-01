@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RELATIVE_COST, RELATIVE_COST_TIMEOUT_MS, relativeCost } from '../../../vitest.shared';
 import { ROW_REASONS } from '../row-reasons';
 import {
   TRANSLATION_CACHE_LIMITS,
@@ -433,17 +434,39 @@ describe('work bounds', () => {
     expect(translateRegexRows('defer_all_js', rows).page).toBe('unknown');
   });
 
-  it('smoke: a wire-cap-sized set (500 rows, 64 KiB) translates far inside the prevalidation bound', () => {
-    // Wall clock is not the gate (the byte and execution bounds are): this only
-    // catches a gross regression. Measured ≈ 20–40 ms on the development machine.
-    const rows = Array.from({ length: 500 }, (_, i) =>
-      `é${String(i)}`.padEnd(131, 'éàü€[a-z]x*').slice(0, 131)
-    );
-    const started = performance.now();
-    translateRegexRows('defer_all_js', rows);
-    translateRegexRows('delay_js', rows);
-    expect(performance.now() - started).toBeLessThan(1_600);
-  });
+  /** A non-ASCII set's translation ceiling, as a multiple of an ASCII set's of the same size. */
+  const MAX_NON_ASCII_RATIO = 8;
+
+  it(
+    'smoke: a wire-cap-sized set (500 rows, 64 KiB) of non-ASCII rows translates at a small multiple of an ASCII one',
+    () => {
+      // Wall clock is not the gate (the byte and execution bounds are): this
+      // only catches a gross regression on multi-byte rows. Fresh rows per
+      // timed round: translation memoizes rows, and a repeated set would time
+      // the memo. Measured 1.5–1.9× an ASCII set of the same size.
+      /** Translates the next of one fresh wire-cap-sized set per round (rows `fill`-padded to 131 characters). */
+      const freshSets = (fill: string): (() => void) => {
+        const sets = Array.from({ length: RELATIVE_COST.runs }, (_, round) =>
+          Array.from({ length: 500 }, (_unused, i) =>
+            `${fill[0] ?? ''}${String(round)}_${String(i)}`.padEnd(131, fill).slice(0, 131)
+          )
+        );
+        let next = 0;
+        return () => {
+          const rows = sets[next++] ?? [];
+          translateRegexRows('defer_all_js', rows);
+          translateRegexRows('delay_js', rows);
+        };
+      };
+      const cost = relativeCost(
+        freshSets('éàü€[a-z]x*'),
+        freshSets('eaux/[a-z]x*'),
+        MAX_NON_ASCII_RATIO
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });
 
 describe('regexRowProblems', () => {

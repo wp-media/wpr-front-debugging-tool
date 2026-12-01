@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ExclusionValidationError } from '../exclusion-builder/errors';
+import { scanTags } from '../exclusion-builder/html-scan';
+import { RELATIVE_COST_TIMEOUT_MS, relativeCost } from '../../vitest.shared';
 import {
   firstUnreproducibleListRow,
   readForwardRows,
@@ -278,18 +280,37 @@ describe('simulateDelayJs — PCRE backtrack limit (boundaries measured on the p
 });
 
 describe('simulateDelayJs — speed', () => {
-  it('rewrites a 4 MiB page well inside the 2 000 ms document budget', () => {
-    const block = `<p>${'text '.repeat(40)}</p><script src="/wp-content/plugins/p/a.js?ver=1"></script><script>var x=${'1'.repeat(200)};</script><svg><path d="M0 0"/></svg>`;
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</title></head><body>${block.repeat(Math.ceil((4 * 1024 * 1024) / block.length))}</body></html>`;
-    expect(html.length).toBeGreaterThanOrEqual(4 * 1024 * 1024);
-    const started = performance.now();
-    const result = run(html, {
-      listRows: ['nowprocket', 'lazyLoadOptions', '/jquery-?[0-9.](.*)(.min|.slim|.slim.min)?.js']
-    });
-    const elapsed = performance.now() - started;
-    expect(result.report.delayed).toBeGreaterThan(1000);
-    expect(elapsed).toBeLessThan(1000);
-  });
+  /**
+   * The rewrite's ceiling on a realistic page, as a multiple of one tag scan
+   * of it (`scanTags`, the tokenizer the rewrite builds on): a few passes are
+   * the design, so a slow runner slows both alike while a costlier rewrite
+   * path shows as a ratio on any machine.
+   */
+  const MAX_SCAN_RATIO = 8;
+
+  it(
+    'rewrites a 4 MiB page at a few tag scans of it',
+    () => {
+      const block = `<p>${'text '.repeat(40)}</p><script src="/wp-content/plugins/p/a.js?ver=1"></script><script>var x=${'1'.repeat(200)};</script><svg><path d="M0 0"/></svg>`;
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</title></head><body>${block.repeat(Math.ceil((4 * 1024 * 1024) / block.length))}</body></html>`;
+      expect(html.length).toBeGreaterThanOrEqual(4 * 1024 * 1024);
+      const cost = relativeCost(
+        () =>
+          run(html, {
+            listRows: [
+              'nowprocket',
+              'lazyLoadOptions',
+              '/jquery-?[0-9.](.*)(.min|.slim|.slim.min)?.js'
+            ]
+          }),
+        () => scanTags(html),
+        MAX_SCAN_RATIO
+      );
+      expect(cost.output?.report.delayed).toBeGreaterThan(1000);
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });
 
 describe('simulateDelayJs — not applicable', () => {
