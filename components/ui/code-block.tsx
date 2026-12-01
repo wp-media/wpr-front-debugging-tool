@@ -724,7 +724,8 @@ function RawPre(props: { text: string; lines: boolean }): JSX.Element {
 /**
  * The highlighted surface — shiki's `<pre>` mounted through `innerHTML`,
  * deliberate and safe (untrusted code text is HTML-escaped by shiki's
- * pipeline; no transformers/decorations are configured to inject markup).
+ * pipeline; the one transformer, `styleToClass`, only swaps token styles for
+ * generated class names, and no decorations are configured).
  * The wrapper is a `div`: shiki's markup brings its own `<pre>`, and a `pre`
  * inside a `pre` is invalid and would keep the inner one's UA
  * `white-space: pre` out of the wrap toggle's reach.
@@ -737,11 +738,12 @@ function HighlightedSurface(props: { html: string }): JSX.Element {
       data-fdt-code-highlighted
       // Safe by construction: shiki escapes source text in its hast→HTML
       // pipeline (regression-pinned against the real loader in the
-      // highlighter's node-env suite), and no transformer or
-      // decoration config is passed that could inject markup. The warning is
-      // for "unsanitized input" in general; the safety contract lives on
+      // highlighter's node-env suite); the only transformer, `styleToClass`,
+      // moves token styles into generated class names and never touches
+      // text, and no decorations are configured. The warning is for
+      // "unsanitized input" in general; the safety contract lives on
       // `CodeHighlighter.highlight`.
-      // eslint-disable-next-line solid/no-innerhtml -- safe by construction: shiki escapes code text (regression-pinned), no transformers/decorations configured
+      // eslint-disable-next-line solid/no-innerhtml -- safe by construction: shiki escapes code text (regression-pinned); styleToClass only rewrites token styles
       innerHTML={props.html}
     />
   );
