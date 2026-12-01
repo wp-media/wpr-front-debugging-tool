@@ -5,8 +5,16 @@
   "version": "3.0.0",
   "type": "module",
   "author": {
-    "name": "WP Media",
-    "url": "https://github.com/wp-media"
+    "name": "Sandy Figueroa",
+    "url": "https://github.com/sandyfzu/"
+  },
+  "homepage": "https://github.com/wp-media/wpr-front-debugging-tool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wp-media/wpr-front-debugging-tool.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wp-media/wpr-front-debugging-tool/issues"
   },
   "license": "UNLICENSED",
   "scripts": {
