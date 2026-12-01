@@ -1325,6 +1325,7 @@ describe('defaults', () => {
     // stamp (time origin + `performance.now()`), `wallAt` is `Date.now()`.
     // The two bases drift apart within a process (wall-clock slewing), so
     // comparing across them fails whenever the wall clock runs ahead.
+    // eslint-disable-next-line no-restricted-globals -- a clock stamp to compare against, not a duration
     const stampBefore = Math.floor(performance.timeOrigin + performance.now());
     const wallBefore = Date.now();
     port.handlers.event({ tabId: TAB }, 'Fetch.requestPaused', pauseEvent());

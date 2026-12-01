@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ExclusionValidationError } from '../exclusion-builder/errors';
+import { RELATIVE_COST_TIMEOUT_MS, plainRead, relativeCost } from '../../vitest.shared';
 import {
   firstUnreproducibleListRow,
   readForwardRows,
@@ -278,18 +279,38 @@ describe('simulateDelayJs — PCRE backtrack limit (boundaries measured on the p
 });
 
 describe('simulateDelayJs — speed', () => {
-  it('rewrites a 4 MiB page well inside the 2 000 ms document budget', () => {
-    const block = `<p>${'text '.repeat(40)}</p><script src="/wp-content/plugins/p/a.js?ver=1"></script><script>var x=${'1'.repeat(200)};</script><svg><path d="M0 0"/></svg>`;
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</title></head><body>${block.repeat(Math.ceil((4 * 1024 * 1024) / block.length))}</body></html>`;
-    expect(html.length).toBeGreaterThanOrEqual(4 * 1024 * 1024);
-    const started = performance.now();
-    const result = run(html, {
-      listRows: ['nowprocket', 'lazyLoadOptions', '/jquery-?[0-9.](.*)(.min|.slim|.slim.min)?.js']
-    });
-    const elapsed = performance.now() - started;
-    expect(result.report.delayed).toBeGreaterThan(1000);
-    expect(elapsed).toBeLessThan(1000);
-  });
+  /**
+   * The rewrite's ceiling on a realistic page, as a multiple of one plain
+   * read of it (independent work: a baseline built on the rewrite's own
+   * tokenizer would let a slowdown of that tokenizer cancel out). Measured
+   * 3.0–3.7× under coverage (throttled cores included) and ~9.2× without
+   * (coverage slows the plain read more): a gross-only bound.
+   */
+  const MAX_READ_RATIO = 24;
+
+  it(
+    'rewrites a 4 MiB page at a bounded multiple of one plain read of it',
+    () => {
+      const block = `<p>${'text '.repeat(40)}</p><script src="/wp-content/plugins/p/a.js?ver=1"></script><script>var x=${'1'.repeat(200)};</script><svg><path d="M0 0"/></svg>`;
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</title></head><body>${block.repeat(Math.ceil((4 * 1024 * 1024) / block.length))}</body></html>`;
+      expect(html.length).toBeGreaterThanOrEqual(4 * 1024 * 1024);
+      const cost = relativeCost(
+        () =>
+          run(html, {
+            listRows: [
+              'nowprocket',
+              'lazyLoadOptions',
+              '/jquery-?[0-9.](.*)(.min|.slim|.slim.min)?.js'
+            ]
+          }),
+        () => plainRead(html),
+        MAX_READ_RATIO
+      );
+      expect(cost.output?.report.delayed).toBeGreaterThan(1000);
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });
 
 describe('simulateDelayJs — not applicable', () => {

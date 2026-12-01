@@ -1,5 +1,6 @@
 /** The display-only CSS pretty-printer: structure, nesting, verbatim strings/comments, escapes, parentheses, bounds. */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../vitest.shared';
 import { formatCss } from './format-css';
 
 describe('formatCss', () => {
@@ -57,12 +58,18 @@ describe('formatCss', () => {
     expect(formatCss(' \n\t ')).toBe('');
   });
 
-  it('formats a megabyte of minified CSS in one linear pass', () => {
-    const rule = '.c{color:red;margin:0 auto}';
-    const css = rule.repeat(Math.ceil(1_048_576 / rule.length));
-    const started = performance.now();
-    const out = formatCss(css);
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(out.split('\n')).toHaveLength((css.length / rule.length) * 4);
-  });
+  it(
+    'formats minified CSS in one linear pass (256 KiB → 1 MiB)',
+    () => {
+      const rule = '.c{color:red;margin:0 auto}';
+      /** `size` characters of minified rules, rounded up to whole rules. */
+      const css = (size: number): string => rule.repeat(Math.ceil(size / rule.length));
+      const policy = { ...LINEAR_SCALING, size: 256 * 1024 };
+      const scaling = linearScaling(css, formatCss, policy);
+      expect(scaling.violation).toBeUndefined();
+      const rules = Math.ceil((policy.size * policy.factor) / rule.length);
+      expect(scaling.output?.split('\n')).toHaveLength(rules * 4);
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });

@@ -5,6 +5,7 @@
  * own (`DeferJS::defer_inline_js` run on these inputs, PHP 8.1 / PCRE2 10.49).
  */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import { INLINE_WRAP_CLOSE, INLINE_WRAP_OPEN } from '../wp-rocket/constants';
 import {
   hasSpanningWrapper,
@@ -54,12 +55,19 @@ describe('namesJqueryFile — WP Rocket`s /(jquery(?:.*)?\\.js)/i over the joine
     expect(namesJqueryFile(['jquery.jſ'])).toBe(false);
   });
 
-  it('stays linear on a row of repeated `jquery`', () => {
-    const row = 'jquery'.repeat(20_000);
-    const started = performance.now();
-    expect(namesJqueryFile([row])).toBe(false);
-    expect(performance.now() - started).toBeLessThan(200);
-  });
+  it(
+    'stays linear on a row of repeated `jquery`',
+    () => {
+      const scaling = linearScaling(
+        (size) => ['jquery'.repeat(Math.floor(size / 6))],
+        namesJqueryFile,
+        { ...LINEAR_SCALING, size: 120_000 }
+      );
+      expect(scaling.violation).toBeUndefined();
+      expect(scaling.output).toBe(false);
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });
 
 describe('inlinePassUnder — certain only where the live rows cannot change it', () => {

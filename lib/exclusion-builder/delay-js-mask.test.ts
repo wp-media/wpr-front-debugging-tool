@@ -5,6 +5,7 @@
  * plugin is pinned by the `match-delay-mask-*` parity rows.
  */
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import {
   MASK_ID_SENTINEL,
   delayMaskScan,
@@ -99,12 +100,20 @@ describe('delayMaskedRegions', () => {
     ]);
   });
 
-  it('stays linear on a page of unclosed openings', () => {
-    const html = '<svg>'.repeat(50_000) + '<xmp>'.repeat(50_000);
-    const started = performance.now();
-    expect(delayMaskedRegions(html)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+  it(
+    'stays linear on a page of unclosed openings',
+    () => {
+      // `n` unclosed `<svg>` then `n` unclosed `<xmp>` (12 500 → 50 000 each).
+      const scaling = linearScaling(
+        (n) => '<svg>'.repeat(n) + '<xmp>'.repeat(n),
+        delayMaskedRegions,
+        { ...LINEAR_SCALING, size: 12_500 }
+      );
+      expect(scaling.violation).toBeUndefined();
+      expect(scaling.output).toEqual([]);
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });
 
 describe('firstRegionFrom', () => {

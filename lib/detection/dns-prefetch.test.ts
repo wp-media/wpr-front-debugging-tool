@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import type { WprDetections } from '../wp-rocket/types';
 import { boundWprDetections, PAYLOAD_LIMITS } from '../messaging/payload-bounds';
 import { parseWprDetections } from '../messaging/validate';
@@ -250,26 +251,37 @@ describe('the observed hints (both engines)', () => {
     expect(d.dns_prefetch.domains).toEqual(['https://b.example/', 'https://a.example/']);
   });
 
-  it('a hostile page of 10,000 hints stays linear and is cut at the boundary', () => {
-    const hints = Array.from({ length: 10_000 }, (_, i) => hint(`//h${String(i)}.example`)).join(
-      ''
-    );
-    const html = page(meta('wpr_dns_prefetch') + hints);
-    const started = performance.now();
-    const port = runDetection(html).detections;
-    const elapsed = performance.now() - started;
-    expect(port.dns_prefetch.domains).toHaveLength(10_000);
-    expect(port.dns_prefetch).toEqual(runReferenceDetection(html).wprDetections.dns_prefetch);
-    // A quadratic dedupe would take seconds here; generous for slow runners.
-    expect(elapsed).toBeLessThan(2_000);
-    const bounded = boundWprDetections(port).dns_prefetch;
-    expect(bounded.domains).toHaveLength(PAYLOAD_LIMITS.domains.count);
-    expect(bounded.truncated).toBe(true);
-    // The bounded row is valid at the boundary and reads as a floor.
-    const parsed = parseWprDetections(boundWprDetections(port));
-    expect(parsed?.dns_prefetch).toEqual(bounded);
-    expect(dnsPrefetchHintText(bounded)).toBe('500+ domains hinted');
-  });
+  it(
+    'a hostile page of 10,000 hints stays linear and is cut at the boundary',
+    () => {
+      /** The declared page with `count` distinct protocol-relative hints. */
+      const html = (count: number): string =>
+        page(
+          meta('wpr_dns_prefetch') +
+            Array.from({ length: count }, (_, i) => hint(`//h${String(i)}.example`)).join('')
+        );
+      // 2 500 → 10 000 hints: a quadratic dedupe grows ~16×, and takes seconds at the top.
+      const scaling = linearScaling(html, (input) => runDetection(input).detections, {
+        ...LINEAR_SCALING,
+        size: 2_500
+      });
+      expect(scaling.violation).toBeUndefined();
+      const port = scaling.output;
+      if (port === undefined) throw new Error('no detection pass');
+      expect(port.dns_prefetch.domains).toHaveLength(10_000);
+      expect(port.dns_prefetch).toEqual(
+        runReferenceDetection(html(10_000)).wprDetections.dns_prefetch
+      );
+      const bounded = boundWprDetections(port).dns_prefetch;
+      expect(bounded.domains).toHaveLength(PAYLOAD_LIMITS.domains.count);
+      expect(bounded.truncated).toBe(true);
+      // The bounded row is valid at the boundary and reads as a floor.
+      const parsed = parseWprDetections(boundWprDetections(port));
+      expect(parsed?.dns_prefetch).toEqual(bounded);
+      expect(dnsPrefetchHintText(bounded)).toBe('500+ domains hinted');
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
   it('10,000 copies of one hint collapse to one domain', () => {
     const html = page(meta('wpr_dns_prefetch') + hint('//one.example').repeat(10_000));

@@ -5,6 +5,11 @@
  * the answer reconciliation that keeps rows mounted.
  */
 import { describe, expect, it } from 'vitest';
+import {
+  LINEAR_SCALING,
+  LINEAR_SCALING_TIMEOUT_MS,
+  linearScaling
+} from '../../../../vitest.shared';
 import { storedExclusionRows } from '../../../../lib/exclusion-builder/field-text';
 import { compileFirstMatch, translateRegexRows } from '../../../../lib/exclusion-builder/pcre/rows';
 import type { ScriptAsset, ScriptOrigin } from '../../../../lib/panel/undefined-refs';
@@ -810,70 +815,96 @@ function seeded(seed: number): () => number {
   };
 }
 
-/** Milliseconds one RegExp test takes. */
-function timed(pattern: RegExp, text: string): number {
-  const start = performance.now();
-  pattern.test(text);
-  return performance.now() - start;
+/**
+ * Whether `pattern` (both case modes) scans `text(size)` in linear time,
+ * 4 000 → 16 000 characters: a backtracking pattern grows ≥ 16× (quadratic
+ * or worse), a linear one ~4×.
+ *
+ * @param pattern The generated exclusion pattern.
+ * @param text Builds a non-matching text of about `size` characters.
+ * @returns The first violation, or `undefined` when both modes are linear.
+ */
+function backtrackingViolation(
+  pattern: string,
+  text: (size: number) => string
+): string | undefined {
+  for (const flags of ['', 'i']) {
+    const regex = new RegExp(pattern, flags);
+    const scaling = linearScaling(text, (input) => regex.test(input), {
+      ...LINEAR_SCALING,
+      size: 4_000
+    });
+    if (scaling.violation !== undefined) return `/${pattern}/${flags}: ${scaling.violation}`;
+  }
+  return undefined;
 }
 
 describe('exclusionPattern — ReDoS guards', () => {
   const ORIGIN = 'https://shop.example';
 
-  it('30 encoded spaces evaluate fast against a non-matching 4 KB tag', () => {
-    const pattern =
-      exclusionPattern(`${ORIGIN}/wp-content/plugins/x/js/${'%20'.repeat(30)}Z.js`, ORIGIN) ?? '';
-    const tag = `<script src="${ORIGIN}/wp-content/plugins/x/js/${' '.repeat(4000)}"></script>`;
-    const encodedTag = `<script src="${ORIGIN}/wp-content/plugins/x/js/${'%20'.repeat(1300)}"></script>`;
-    for (const text of [tag, encodedTag]) {
-      expect(timed(new RegExp(pattern), text)).toBeLessThan(50);
-      expect(timed(new RegExp(pattern, 'i'), text)).toBeLessThan(50);
-    }
-  });
+  it(
+    '30 encoded spaces scan a non-matching tag in linear time',
+    () => {
+      const pattern =
+        exclusionPattern(`${ORIGIN}/wp-content/plugins/x/js/${'%20'.repeat(30)}Z.js`, ORIGIN) ?? '';
+      const tags: ((size: number) => string)[] = [
+        (size) => `<script src="${ORIGIN}/wp-content/plugins/x/js/${' '.repeat(size)}"></script>`,
+        (size) =>
+          `<script src="${ORIGIN}/wp-content/plugins/x/js/${'%20'.repeat(Math.floor(size / 3))}"></script>`
+      ];
+      for (const tag of tags) expect(backtrackingViolation(pattern, tag)).toBeUndefined();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
-  it('seeded fuzz: every generated pattern stays fast on long, look-alike, non-matching tags', () => {
-    const random = seeded(0x5eed);
-    const alphabet = [
-      'a',
-      'b',
-      'n',
-      '-',
-      '.',
-      ' ',
-      '`',
-      '{',
-      '}',
-      '^',
-      '+',
-      '(',
-      ')',
-      '$',
-      '|',
-      "'",
-      '&',
-      'ñ',
-      'é',
-      '%FF',
-      '%2B',
-      '%20'
-    ];
-    const pick = (): string => alphabet[Math.floor(random() * alphabet.length)] ?? 'a';
-    for (let round = 0; round < 60; round += 1) {
-      const name = Array.from({ length: 8 + Math.floor(random() * 32) }, pick).join('');
-      const pattern = exclusionPattern(`${ORIGIN}/wp-content/plugins/p/js/${name}Z.js`, ORIGIN);
-      expect(pattern).not.toBeNull();
-      const filler = Array.from({ length: 4000 }, pick).join('');
-      // Plausible text, printed raw and printed encoded, never ending in `Z.js`.
-      for (const text of [
-        `<script src="${ORIGIN}/wp-content/plugins/p/js/${filler}.js"></script>`,
-        `<script src="${ORIGIN}/wp-content/plugins/p/js/${encodeURI(filler)}.js"></script>`
-      ]) {
-        const elapsed = Math.max(
-          timed(new RegExp(pattern ?? ''), text),
-          timed(new RegExp(pattern ?? '', 'i'), text)
-        );
-        expect(elapsed, `${String(pattern)} took ${elapsed.toFixed(1)} ms`).toBeLessThan(50);
+  it(
+    'seeded fuzz: every generated pattern scans long, look-alike, non-matching tags in linear time',
+    () => {
+      const random = seeded(0x5eed);
+      const alphabet = [
+        'a',
+        'b',
+        'n',
+        '-',
+        '.',
+        ' ',
+        '`',
+        '{',
+        '}',
+        '^',
+        '+',
+        '(',
+        ')',
+        '$',
+        '|',
+        "'",
+        '&',
+        'ñ',
+        'é',
+        '%FF',
+        '%2B',
+        '%20'
+      ];
+      const pick = (): string => alphabet[Math.floor(random() * alphabet.length)] ?? 'a';
+      for (let round = 0; round < 60; round += 1) {
+        const name = Array.from({ length: 8 + Math.floor(random() * 32) }, pick).join('');
+        const pattern = exclusionPattern(`${ORIGIN}/wp-content/plugins/p/js/${name}Z.js`, ORIGIN);
+        expect(pattern).not.toBeNull();
+        const filler = Array.from({ length: 4000 }, pick).join('');
+        /** The filler, repeated to `size` characters (exactly the drawn one at 4 000). */
+        const sized = (size: number): string =>
+          filler.repeat(Math.ceil(size / 4000)).slice(0, size);
+        // Plausible text, printed raw and printed encoded, never ending in `Z.js`.
+        for (const text of [
+          (size: number) =>
+            `<script src="${ORIGIN}/wp-content/plugins/p/js/${sized(size)}.js"></script>`,
+          (size: number) =>
+            `<script src="${ORIGIN}/wp-content/plugins/p/js/${encodeURI(sized(size))}.js"></script>`
+        ]) {
+          expect(backtrackingViolation(pattern ?? '', text)).toBeUndefined();
+        }
       }
-    }
-  });
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });

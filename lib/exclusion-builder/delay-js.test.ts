@@ -7,6 +7,12 @@
  * plugin's three controller scripts.
  */
 import { describe, expect, it, vi } from 'vitest';
+import {
+  LINEAR_SCALING,
+  LINEAR_SCALING_TIMEOUT_MS,
+  linearScaling,
+  timeRun
+} from '../../vitest.shared';
 import { delayJsTransform, delayScriptMatch, wpBodyStart } from './delay-js';
 import { delayMaskedRegions } from './delay-js-mask';
 import { ExclusionValidationError } from './errors';
@@ -625,33 +631,32 @@ describe('delayScriptMatch — over the regions Delay JS masks', () => {
     );
   });
 
-  it('stays near-linear over many regions and scripts (ratio-bounded: regions are found by binary search)', () => {
-    /** `count` delayed scripts, each followed by an svg region. */
-    const page = (count: number): string =>
-      Array.from(
-        { length: count },
-        (_, n) =>
-          `<script type="text/rocketlazyloadscript" id="s${String(n)}">x()</script><svg><use/></svg>`
-      ).join('');
-    /** Best of three transforms (ms), so one scheduler or GC hiccup cannot decide. */
-    const best = (html: string): number => {
-      let fastest = Number.POSITIVE_INFINITY;
-      for (let run = 0; run < 3; run++) {
-        const started = performance.now();
-        expect(
-          delayJsTransform(html, setWithRows(['WPR_SVG'])).report.undetermined
-        ).toBeUndefined();
-        fastest = Math.min(fastest, performance.now() - started);
-      }
-      return fastest;
-    };
-    const small = best(page(1000));
-    const large = best(page(16_000));
-    // 16× the scripts and regions: n log n is ~22×, a scan per script ~256×.
-    // A ratio, not a ceiling, so a slow machine slows both alike (a 5 ms
-    // floor absorbs timer noise on the small page).
-    expect(large).toBeLessThan(48 * Math.max(small, 5));
-  });
+  it(
+    'stays near-linear over many regions and scripts (ratio-bounded: regions are found by binary search)',
+    () => {
+      /** `count` delayed scripts, each followed by an svg region. */
+      const page = (count: number): string =>
+        Array.from(
+          { length: count },
+          (_, n) =>
+            `<script type="text/rocketlazyloadscript" id="s${String(n)}">x()</script><svg><use/></svg>`
+        ).join('');
+      // 1 000 → 16 000 scripts and regions: n log n is ~22×, a scan per script
+      // ~256×. A 5 ms floor absorbs timer noise on the small page.
+      const scaling = linearScaling(
+        page,
+        (html) => {
+          // Every run, both sizes, answers in full.
+          expect(
+            delayJsTransform(html, setWithRows(['WPR_SVG'])).report.undetermined
+          ).toBeUndefined();
+        },
+        { ...LINEAR_SCALING, size: 1000, factor: 16, maxRatio: 48, floorMs: 5 }
+      );
+      expect(scaling.violation).toBeUndefined();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 
   it('is the HTML element, holding nothing, when no region touches it', () => {
     expect(matched('<script>x()</script><svg>1</svg>')).toBe('<script>x()|</script>|0');
@@ -762,9 +767,12 @@ describe('delayJsTransform — rows over a masked region’s placeholder', () =>
     (_, count, size, rowCount, row) => {
       const rows = Array.from({ length: rowCount }, (_unused, n) => row(n));
       const scripts = svgScripts(count, size, (n) => `plugin${String(n % rowCount)}`);
-      const started = performance.now();
-      const result = delayJsTransform(scripts.join('\n'), setWithRows(rows));
-      expect(performance.now() - started).toBeLessThan(2000);
+      const { ms, output: result } = timeRun(() =>
+        delayJsTransform(scripts.join('\n'), setWithRows(rows))
+      );
+      // Hang guard: the masked-region path answers in milliseconds; a regex
+      // per script over the whole page takes seconds.
+      expect(ms).toBeLessThan(2000);
       expect(result.report.undetermined).toBeUndefined();
       // Exactly the scripts naming a row's plugin are restored.
       expect(result.report.rewritten).toBe(scripts.filter((_s, n) => n % 7 === 3).length);

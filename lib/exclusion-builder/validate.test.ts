@@ -5,6 +5,7 @@
  * carries the full problem list.
  */
 import { describe, expect, it } from 'vitest';
+import { timeRun } from '../../vitest.shared';
 import {
   ExclusionValidationError,
   isBlockingProblem,
@@ -232,13 +233,14 @@ describe('prevalidateExclusionSet — catastrophic-backtracking guard', () => {
       ExclusionValidationError
     );
     expect(() => compileDelayRows([RISKY_DELAY_ROW])).toThrow(ExclusionValidationError);
-    const started = performance.now();
-    expect(() => applyPipeline(PROBE, setWith({ delayJs: [RISKY_DELAY_ROW] }))).toThrow(
-      ExclusionValidationError
-    );
-    // Smoke ceiling: running the probe would take seconds (3.6 s measured);
-    // refusing it takes about a millisecond — 1 s stays robust under CI coverage.
-    expect(performance.now() - started).toBeLessThan(1_000);
+    const { ms } = timeRun(() => {
+      expect(() => applyPipeline(PROBE, setWith({ delayJs: [RISKY_DELAY_ROW] }))).toThrow(
+        ExclusionValidationError
+      );
+    });
+    // Hang guard: running the probe would take seconds (3.6 s measured);
+    // refusing it takes about a millisecond.
+    expect(ms).toBeLessThan(1_000);
   });
 });
 

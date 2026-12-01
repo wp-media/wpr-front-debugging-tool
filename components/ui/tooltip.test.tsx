@@ -43,12 +43,17 @@ interface FreshModules {
 /** `cleanup` of the testing-library copy the current test rendered with. */
 let cleanupFresh: (() => void) | undefined;
 
+/** The one-time transform's hook timeout (ms), far above its loaded cost. */
+const TRANSFORM_TIMEOUT_MS = 60_000;
+
 /**
  * Pay the module graph's one-time transform before any test: the first fresh
  * import otherwise compiles the whole Kobalte + Solid stack inside the first
  * test's time budget (about 1 s alone, several under a loaded parallel run).
  * Later resets re-evaluate the cached transforms only; nothing renders here,
- * so this copy's runtime holds no state a test could see.
+ * so this copy's runtime holds no state a test could see. Its own 60 s
+ * timeout: the transform alone timed out vitest's 10 s hook default on a
+ * loaded machine (a parallel full run), and a slow transform is no failure.
  */
 beforeAll(async () => {
   await Promise.all([
@@ -57,7 +62,7 @@ beforeAll(async () => {
     import('@solidjs/testing-library'),
     import('solid-js')
   ]);
-});
+}, TRANSFORM_TIMEOUT_MS);
 
 afterEach(() => {
   cleanupFresh?.();

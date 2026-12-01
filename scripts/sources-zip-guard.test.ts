@@ -192,44 +192,62 @@ describe('assertCleanSources', () => {
     }).toThrow(/on disk\):\n {2}scratch\.txt/);
   });
 
-  it('sees real untracked files and skips ignored ones, inner .gitignore included (real git)', () => {
-    withTempDir((dir) => {
-      runGit(['init', '-q'], dir);
-      writeFileSync(path.join(dir, '.gitignore'), 'ignored.log\n');
-      writeFileSync(path.join(dir, 'ignored.log'), '');
-      writeFileSync(path.join(dir, 'stray.md'), '');
-      // A tool folder that ignores itself (husky's `_/`) is not a stray file.
-      mkdirSync(path.join(dir, 'tool'));
-      writeFileSync(path.join(dir, 'tool', '.gitignore'), '*\n');
-      writeFileSync(path.join(dir, 'tool', 'hook'), '');
-      mkdirSync(path.join(dir, 'scratch'));
-      writeFileSync(path.join(dir, 'scratch', 'a.txt'), '');
-      expect(untrackedSources(dir)).toEqual(['.gitignore', 'scratch/a.txt', 'stray.md']);
-      expect(() => {
-        assertCleanSources(dir);
-      }).toThrow(/stray\.md/);
-    });
-  });
+  /**
+   * Timeout (ms) for a test that spawns real git: 0.2–1.3 s each unloaded but
+   * up to 12 s on a loaded machine, past vitest's 5 s default.
+   */
+  const REAL_GIT_TIMEOUT_MS = 30_000;
 
-  it('steps aside for sources unpacked inside a foreign repository (real git)', () => {
-    withTempDir((dir) => {
-      runGit(['init', '-q'], dir);
-      const sources = path.join(dir, 'unpacked');
-      mkdirSync(sources);
-      writeFileSync(path.join(sources, 'package.json'), '{}');
-      expect(untrackedSources(sources)).toBeNull();
-      expect(() => {
-        assertCleanSources(sources);
-      }).not.toThrow();
-    });
-  });
+  it(
+    'sees real untracked files and skips ignored ones, inner .gitignore included (real git)',
+    () => {
+      withTempDir((dir) => {
+        runGit(['init', '-q'], dir);
+        writeFileSync(path.join(dir, '.gitignore'), 'ignored.log\n');
+        writeFileSync(path.join(dir, 'ignored.log'), '');
+        writeFileSync(path.join(dir, 'stray.md'), '');
+        // A tool folder that ignores itself (husky's `_/`) is not a stray file.
+        mkdirSync(path.join(dir, 'tool'));
+        writeFileSync(path.join(dir, 'tool', '.gitignore'), '*\n');
+        writeFileSync(path.join(dir, 'tool', 'hook'), '');
+        mkdirSync(path.join(dir, 'scratch'));
+        writeFileSync(path.join(dir, 'scratch', 'a.txt'), '');
+        expect(untrackedSources(dir)).toEqual(['.gitignore', 'scratch/a.txt', 'stray.md']);
+        expect(() => {
+          assertCleanSources(dir);
+        }).toThrow(/stray\.md/);
+      });
+    },
+    REAL_GIT_TIMEOUT_MS
+  );
 
-  it('checks a root reached through a non-canonical path (real git)', () => {
-    withTempDir((dir) => {
-      runGit(['init', '-q'], dir);
-      writeFileSync(path.join(dir, 'stray.md'), '');
-      // `dir/.` resolves to the same folder; git prints the canonical one.
-      expect(untrackedSources(`${dir}/.`)).toEqual(['stray.md']);
-    });
-  });
+  it(
+    'steps aside for sources unpacked inside a foreign repository (real git)',
+    () => {
+      withTempDir((dir) => {
+        runGit(['init', '-q'], dir);
+        const sources = path.join(dir, 'unpacked');
+        mkdirSync(sources);
+        writeFileSync(path.join(sources, 'package.json'), '{}');
+        expect(untrackedSources(sources)).toBeNull();
+        expect(() => {
+          assertCleanSources(sources);
+        }).not.toThrow();
+      });
+    },
+    REAL_GIT_TIMEOUT_MS
+  );
+
+  it(
+    'checks a root reached through a non-canonical path (real git)',
+    () => {
+      withTempDir((dir) => {
+        runGit(['init', '-q'], dir);
+        writeFileSync(path.join(dir, 'stray.md'), '');
+        // `dir/.` resolves to the same folder; git prints the canonical one.
+        expect(untrackedSources(`${dir}/.`)).toEqual(['stray.md']);
+      });
+    },
+    REAL_GIT_TIMEOUT_MS
+  );
 });

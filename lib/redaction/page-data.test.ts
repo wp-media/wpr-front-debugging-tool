@@ -4,7 +4,7 @@
  * value is walked — sensitive-named fields replaced, URLs and keyed string
  * literals scrubbed — with the contract's own structure left intact.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { makeReportData } from '../panel/support-report.fixtures';
 import type { DelayedScriptRecord, FdtData } from '../wp-rocket/types';
 import { redactPageHeaders } from './headers';
@@ -16,6 +16,13 @@ import {
   PLANTED_RAW_HEADERS
 } from './planted-secrets.fixtures';
 import { isSensitiveName } from './rule';
+import {
+  LINEAR_SCALING,
+  LINEAR_SCALING_TIMEOUT_MS,
+  RELATIVE_COST_TIMEOUT_MS,
+  linearScaling,
+  relativeCost
+} from '../../vitest.shared';
 
 /**
  * Page data plus one free-form page-derived tree under a key the typed
@@ -240,45 +247,130 @@ describe('scrubText', () => {
     expect(scrubText(once)).toBe(once);
   });
 
-  it('stays linear over a long unterminated literal run', () => {
-    const text = `${'k="v" '.repeat(20_000)}nonce="${'x'.repeat(200_000)}`;
-    const started = performance.now();
-    scrubText(text);
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+  it(
+    'stays linear over a long unterminated literal run',
+    () => {
+      // 3 parts of closed pairs to 5 of an unterminated literal (`size` chars).
+      const text = (size: number): string =>
+        `${'k="v" '.repeat(Math.floor((size * 3) / 48))}nonce="${'x'.repeat(Math.floor((size * 5) / 8))}`;
+      const scaling = linearScaling(text, scrubText, { ...LINEAR_SCALING, size: 320_000 });
+      expect(scaling.violation).toBeUndefined();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });
 
 describe('export cost', () => {
-  it('redacts a 5,000-script page well within a frame budget (bodies withheld)', () => {
-    const base = plantedPage(null);
-    const scripts = Array.from({ length: 5_000 }, (_, i): DelayedScriptRecord => ({
-      inline: i % 2 === 0,
-      ...(i % 2 === 0
-        ? { content: `var c${String(i)} = {"nonce":"n"}; ${'f(a,b); '.repeat(200)}` }
-        : { src: `https://s.example/p/s${String(i)}.js?ver=1.${String(i)}` }),
-      delayed: true,
-      deferred: false,
-      deferredByWPR: false,
-      fdtExcluded: null,
-      minifyAttribute: false
-    }));
-    const data: FdtData = {
-      ...base,
-      wprDetections: {
-        ...base.wprDetections,
-        delay_js: { present: true, version: null, delayedScripts: 5_000, scripts },
-        defer_all_js: {
-          present: true,
-          scripts: scripts.map((script) => script.src ?? ''),
-          deferredScripts: scripts.length
+  /**
+   * A plain deep copy: the walk any redaction makes, without its rules — the
+   * machine's own yardstick (JavaScript like the redaction, so coverage and a
+   * slow runner weigh on both alike; a native `JSON.stringify` would not).
+   *
+   * @param value A JSON-shaped value.
+   * @returns Its copy.
+   */
+  function copyTree(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(copyTree);
+    if (typeof value === 'object' && value !== null) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, child]) => [key, copyTree(child)])
+      );
+    }
+    return value;
+  }
+
+  /**
+   * How many web-URL strings (`http(s)://…`) a JSON-shaped value holds.
+   *
+   * @param value The value.
+   * @returns The count.
+   */
+  function webUrlCount(value: unknown): number {
+    if (typeof value === 'string') return /^https?:\/\//i.test(value) ? 1 : 0;
+    if (typeof value !== 'object' || value === null) return 0;
+    return Object.values(value).reduce<number>((total, child) => total + webUrlCount(child), 0);
+  }
+
+  /**
+   * How many times `run` constructs a `URL` (the parser throws on non-URLs,
+   * so each needless construction is the costly path).
+   *
+   * @param run The work.
+   * @returns The construction count.
+   */
+  function urlParses(run: () => unknown): number {
+    let parses = 0;
+    const Parser = URL;
+    vi.stubGlobal(
+      'URL',
+      class extends Parser {
+        /** Counts, then parses as the real constructor. */
+        constructor(url: string | URL, base?: string | URL) {
+          parses++;
+          super(url, base);
         }
       }
-    };
-    redactPageDataForExport(data); // warm-up (JIT)
-    const started = performance.now();
-    redactPageDataForExport(data);
-    // Measured ~13 ms locally; the bound only catches a regression to the
-    // per-value throwing parse (~50 ms+) with CI headroom.
-    expect(performance.now() - started).toBeLessThan(150);
-  });
+    );
+    try {
+      run();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    return parses;
+  }
+
+  /** Deep copies in the baseline: enough work that allocation and GC noise average out. */
+  const EXPORT_BASELINE_COPIES = 4;
+
+  /**
+   * The redaction's ceiling, as a multiple of {@link EXPORT_BASELINE_COPIES}
+   * copies of the page: gross-only (32 single copies). Measured 1.3–2.3× with
+   * or without coverage, throttled cores included; the exact URL count above
+   * is what pins the per-value parse.
+   */
+  const MAX_EXPORT_COST_RATIO = 8;
+
+  it(
+    'redacts a 5,000-script page parsing only its URLs, at a small multiple of a copy (bodies withheld)',
+    () => {
+      const base = plantedPage(null);
+      const scripts = Array.from({ length: 5_000 }, (_, i): DelayedScriptRecord => ({
+        inline: i % 2 === 0,
+        ...(i % 2 === 0
+          ? { content: `var c${String(i)} = {"nonce":"n"}; ${'f(a,b); '.repeat(200)}` }
+          : { src: `https://s.example/p/s${String(i)}.js?ver=1.${String(i)}` }),
+        delayed: true,
+        deferred: false,
+        deferredByWPR: false,
+        fdtExcluded: null,
+        minifyAttribute: false
+      }));
+      const data: FdtData = {
+        ...base,
+        wprDetections: {
+          ...base.wprDetections,
+          delay_js: { present: true, version: null, delayedScripts: 5_000, scripts },
+          defer_all_js: {
+            present: true,
+            scripts: scripts.map((script) => script.src ?? ''),
+            deferredScripts: scripts.length
+          }
+        }
+      };
+      // The named regression, counted exactly: each web URL in the page is
+      // parsed once, and no ordinary value (`ver=1.2`) reaches the throwing
+      // parser.
+      expect(urlParses(() => redactPageDataForExport(data))).toBe(webUrlCount(data));
+      // Gross-slowdown tripwire only, machine-relative.
+      const cost = relativeCost(
+        () => redactPageDataForExport(data),
+        () => {
+          for (let copy = 0; copy < EXPORT_BASELINE_COPIES; copy++) copyTree(data);
+        },
+        MAX_EXPORT_COST_RATIO
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });

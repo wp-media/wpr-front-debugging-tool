@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  RELATIVE_COST,
+  RELATIVE_COST_TIMEOUT_MS,
+  plainRead,
+  relativeCost
+} from '../../../vitest.shared';
 import { ROW_REASONS } from '../row-reasons';
 import {
   TRANSLATION_CACHE_LIMITS,
@@ -433,17 +439,45 @@ describe('work bounds', () => {
     expect(translateRegexRows('defer_all_js', rows).page).toBe('unknown');
   });
 
-  it('smoke: a wire-cap-sized set (500 rows, 64 KiB) translates far inside the prevalidation bound', () => {
-    // Wall clock is not the gate (the byte and execution bounds are): this only
-    // catches a gross regression. Measured ≈ 20–40 ms on the development machine.
-    const rows = Array.from({ length: 500 }, (_, i) =>
-      `é${String(i)}`.padEnd(131, 'éàü€[a-z]x*').slice(0, 131)
-    );
-    const started = performance.now();
-    translateRegexRows('defer_all_js', rows);
-    translateRegexRows('delay_js', rows);
-    expect(performance.now() - started).toBeLessThan(1_600);
-  });
+  /** Plain reads of the set's text in the baseline: sized to the translation's own order of time. */
+  const SMOKE_READ_PASSES = 256;
+
+  /**
+   * Translation's ceiling, as a multiple of {@link SMOKE_READ_PASSES} plain
+   * reads of the set. Measured 2.6–3.3× under coverage (throttled cores
+   * included) and ~6× without (coverage slows the plain reads more): a
+   * gross-only bound with ≥ 3× headroom over the worst reading.
+   */
+  const MAX_TRANSLATION_COST = 18;
+
+  it(
+    'smoke: a wire-cap-sized set (500 rows, 64 KiB) translates at a bounded multiple of plain reads of it',
+    () => {
+      // Wall clock is not the gate (the byte and execution bounds are): this
+      // only catches a gross regression, against independent work (plain
+      // reads), so a slowdown of every row cannot cancel out. Fresh rows per
+      // timed round: translation memoizes rows, and a repeated set would
+      // time the memo.
+      const sets = Array.from({ length: RELATIVE_COST.runs }, (_, round) =>
+        Array.from({ length: 500 }, (_unused, i) =>
+          `é${String(round)}_${String(i)}`.padEnd(131, 'éàü€[a-z]x*').slice(0, 131)
+        )
+      );
+      const text = (sets[0] ?? []).join('');
+      let next = 0;
+      const cost = relativeCost(
+        () => {
+          const rows = sets[next++] ?? [];
+          translateRegexRows('defer_all_js', rows);
+          translateRegexRows('delay_js', rows);
+        },
+        () => plainRead(text, SMOKE_READ_PASSES),
+        MAX_TRANSLATION_COST
+      );
+      expect(cost.violation).toBeUndefined();
+    },
+    RELATIVE_COST_TIMEOUT_MS
+  );
 });
 
 describe('regexRowProblems', () => {

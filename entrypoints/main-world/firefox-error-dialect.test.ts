@@ -19,6 +19,7 @@
  *   least the Firefox 150 release, the build's floor).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LINEAR_SCALING, LINEAR_SCALING_TIMEOUT_MS, linearScaling } from '../../vitest.shared';
 import {
   CHROMIUM_ERROR_DIALECT,
   DEFAULT_FLUSH_DELAY_MS,
@@ -177,16 +178,24 @@ describe('unescapeQuotedKey', () => {
     expect(unescapeQuotedKey(String.raw`\\x41`)).toBe('\\x41');
   });
 
-  it('a huge hostile body stays fast', () => {
-    const start = performance.now();
-    expect(unescapeQuotedKey(`${'\\x41'.repeat(50_000)}\\`)).toBeNull();
-    expect(
-      CANT_ACCESS_PROPERTY_SHAPE(
-        `TypeError: can't access property "${'\\"'.repeat(50_000)}, o is undefined`
-      )
-    ).toBeNull();
-    expect(performance.now() - start).toBeLessThan(500);
-  });
+  it(
+    'a huge hostile body stays linear',
+    () => {
+      // `n` escapes (12 500 → 50 000), each read without rescanning the rest.
+      const policy = { ...LINEAR_SCALING, size: 12_500 };
+      const key = linearScaling((n) => `${'\\x41'.repeat(n)}\\`, unescapeQuotedKey, policy);
+      expect(key.violation).toBeUndefined();
+      expect(key.output).toBeNull();
+      const shape = linearScaling(
+        (n) => `TypeError: can't access property "${'\\"'.repeat(n)}, o is undefined`,
+        CANT_ACCESS_PROPERTY_SHAPE,
+        policy
+      );
+      expect(shape.violation).toBeUndefined();
+      expect(shape.output).toBeNull();
+    },
+    LINEAR_SCALING_TIMEOUT_MS
+  );
 });
 
 describe('readFirefoxErrorText', () => {
