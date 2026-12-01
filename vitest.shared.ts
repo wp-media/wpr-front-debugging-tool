@@ -38,23 +38,52 @@ export function filterDisabledLoadNoise(log: string, type: string): boolean | un
  * ~10× slower than a development machine and stall at random, so one run
  * against an absolute millisecond ceiling either flakes there or, sized for
  * there, waves regressions through here. Every timing assertion is
- * therefore machine-relative, through the helpers below (raw
- * `performance.now()` is lint-banned in test files):
+ * therefore machine-relative, through the helpers below:
  * - a scaling claim ("linear", "no backtracking blow-up") → {@link linearScaling}:
  *   the same input shape timed at two sizes;
  * - a constant-factor tripwire ("as fast as X", "no costly per-value path")
  *   → {@link relativeCost}: the work against a same-machine baseline doing
- *   comparable JavaScript work (coverage slows JavaScript, not native code
- *   such as `JSON.stringify`, so a native baseline drifts); memoized work
- *   gets a fresh input per round, or the memo is what gets timed;
+ *   independent JavaScript work ({@link plainRead}: a baseline sharing the
+ *   work's code lets a slowdown cancel out; coverage slows JavaScript, not
+ *   native code such as `JSON.stringify`, so a native one drifts); memoized
+ *   work gets a fresh input per round, or the memo is what gets timed;
  * - a hang guard (correct: microseconds; regressed: seconds or never) →
  *   {@link timeRun} under an absolute backstop, allowed only when the
  *   backstop sits ≥ 10× above the work's cost under coverage on throttled
  *   cores (`taskpolicy -c background` on macOS), so no runner can reach it.
+ * Wall-clock reads outside these helpers are lint-banned (the `performance`
+ * global, aliases included, and `now()` on a global's `performance`). Not
+ * covered: `Date.now()` (tests use it for legitimate timestamps) and computed
+ * reads like `globalThis['performance']` — never time work with either.
  * Comparisons take the best of interleaved rounds: noise (GC, scheduling, a
  * loaded runner) only ever adds time, so the minimum estimates the work's own
  * cost, and interleaving shows both sides the same machine state.
  */
+
+/**
+ * Independent baseline work for {@link relativeCost}: `passes` plain
+ * JavaScript reads of `text` (char codes summed). It shares no code with
+ * anything under test, so a slowdown of that code cannot cancel out, while
+ * coverage and a slow or loaded machine weigh on both alike.
+ *
+ * @param text The text to read.
+ * @param passes How many times to read it (a non-negative integer).
+ * @returns The 32-bit sum (returned so the loop is not optimised away).
+ */
+export function plainRead(text: string, passes = 1): number {
+  let sum = 0;
+  for (let pass = 0; pass < passes; pass++) {
+    for (let index = 0; index < text.length; index++) sum = (sum + text.charCodeAt(index)) | 0;
+  }
+  return sum;
+}
+
+/**
+ * What {@link plainRead} costs per character on the development machine
+ * (Node 24, warm, no coverage; measured 1.3–1.5 ns), so a test can turn a
+ * rate declared on that machine into this machine's time.
+ */
+export const PLAIN_READ_NS_PER_CHAR = 1.5;
 
 /** A monotonic millisecond clock; injectable so the helpers are testable. */
 export type Clock = () => number;
@@ -254,11 +283,12 @@ export function linearScaling<T, R>(
 }
 
 /**
- * How a constant-factor tripwire is checked: the work and a baseline doing
- * comparable work on the same input are timed alternately, best of `runs`
- * each, and their ratio is bounded by the test's own `maxRatio` — so a slow
- * or loaded machine slows both alike. `floorMs` and `backstopMs` as in
- * {@link LINEAR_SCALING}.
+ * How a constant-factor tripwire is checked: the work and an independent
+ * baseline (code the work does not share, e.g. {@link plainRead}, so a
+ * slowdown of the work cannot cancel out) are timed alternately, best of
+ * `runs` each, and their ratio is bounded by the test's own `maxRatio` — so
+ * a slow or loaded machine slows both alike. `floorMs` and `backstopMs` as
+ * in {@link LINEAR_SCALING}.
  */
 export const RELATIVE_COST = { runs: 5, floorMs: 1, backstopMs: 15_000 } as const;
 
@@ -280,8 +310,8 @@ export interface RelativeCost<R> {
 }
 
 /**
- * Time `run` against `baseline`, best of `runs` each, interleaved (baseline
- * first each round).
+ * Time `run` against `baseline`, best of `runs` each, interleaved in ABBA
+ * order (baseline first in even rounds, the work first in odd ones).
  *
  * @param run The work under test.
  * @param baseline Comparable work on the same machine and input.

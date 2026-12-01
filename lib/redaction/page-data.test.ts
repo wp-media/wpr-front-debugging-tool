@@ -319,8 +319,16 @@ describe('export cost', () => {
     return parses;
   }
 
-  /** The redaction's ceiling as a multiple of {@link copyTree} on the same page. */
-  const MAX_EXPORT_COST_RATIO = 16;
+  /** Deep copies in the baseline: enough work that allocation and GC noise average out. */
+  const EXPORT_BASELINE_COPIES = 4;
+
+  /**
+   * The redaction's ceiling, as a multiple of {@link EXPORT_BASELINE_COPIES}
+   * copies of the page: gross-only (32 single copies). Measured 1.3–2.3× with
+   * or without coverage, throttled cores included; the exact URL count above
+   * is what pins the per-value parse.
+   */
+  const MAX_EXPORT_COST_RATIO = 8;
 
   it(
     'redacts a 5,000-script page parsing only its URLs, at a small multiple of a copy (bodies withheld)',
@@ -353,11 +361,12 @@ describe('export cost', () => {
       // parsed once, and no ordinary value (`ver=1.2`) reaches the throwing
       // parser.
       expect(urlParses(() => redactPageDataForExport(data))).toBe(webUrlCount(data));
-      // Gross-slowdown tripwire, machine-relative. Measured ~6× (7.4× under
-      // coverage on throttled cores); the per-value parse above was ~13×.
+      // Gross-slowdown tripwire only, machine-relative.
       const cost = relativeCost(
         () => redactPageDataForExport(data),
-        () => copyTree(data),
+        () => {
+          for (let copy = 0; copy < EXPORT_BASELINE_COPIES; copy++) copyTree(data);
+        },
         MAX_EXPORT_COST_RATIO
       );
       expect(cost.violation).toBeUndefined();

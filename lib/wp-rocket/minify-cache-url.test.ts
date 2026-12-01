@@ -13,6 +13,7 @@ import {
   LINEAR_SCALING_TIMEOUT_MS,
   RELATIVE_COST_TIMEOUT_MS,
   linearScaling,
+  plainRead,
   relativeCost
 } from '../../vitest.shared';
 import { FIXTURE_DIR, FIXTURES } from '../detection/fixtures/corpus';
@@ -200,7 +201,11 @@ describe('hasMinifiedCacheUrl — cost on hostile input', () => {
     return 'cache/min/1/a'.repeat(Math.ceil(length / 13)).slice(0, length);
   }
 
-  /** The check's ceiling as a multiple of {@link readOnce} over the same URLs. */
+  /**
+   * The check's ceiling, as a multiple of one plain read of each URL (no
+   * check can reject a URL without reading it): measured 0.02–0.04×, while
+   * the original grammar read ~35×.
+   */
   const MAX_READS = 1;
 
   it(
@@ -237,23 +242,8 @@ describe('hasMinifiedCacheUrl — cost on hostile input', () => {
     LINEAR_SCALING_TIMEOUT_MS
   );
 
-  /**
-   * One plain JavaScript read of `url` (counts its `/`): the machine's own
-   * yardstick — no check can reject a URL without reading it.
-   *
-   * @param url The URL.
-   * @returns Its slash count (returned so the loop is not optimised away).
-   */
-  function readOnce(url: string): number {
-    let slashes = 0;
-    for (let index = 0; index < url.length; index++) {
-      if (url.charCodeAt(index) === 47) slashes++;
-    }
-    return slashes;
-  }
-
   it(
-    'rejects 5000 long non-matching URLs at a few plain reads of them (original grammar: ~0.5 s)',
+    'rejects 5000 long non-matching URLs in at most one plain read of each (original grammar: ~0.5 s)',
     () => {
       const url = `https://example.com/wp-content/cache/min/1/${'a'.repeat(400)}.txt`;
       const cost = relativeCost(
@@ -261,7 +251,7 @@ describe('hasMinifiedCacheUrl — cost on hostile input', () => {
           for (let i = 0; i < 5000; i++) hasMinifiedCacheUrl(url, 'js');
         },
         () => {
-          for (let i = 0; i < 5000; i++) readOnce(url);
+          for (let i = 0; i < 5000; i++) plainRead(url);
         },
         MAX_READS
       );

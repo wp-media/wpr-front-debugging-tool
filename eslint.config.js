@@ -178,13 +178,19 @@ const extensionApiGlobalRestriction = extensionApiGlobals.flatMap((object) =>
 
 // Unit tests time work only through vitest.shared.ts's machine-relative
 // helpers: a raw wall-clock delta against a fixed ceiling flakes on slow CI
-// runners (see the timing policy there).
-const rawTimingRestriction = {
-  object: 'performance',
-  property: 'now',
-  message:
-    'Time work in tests through vitest.shared.ts (linearScaling, relativeCost, timeRun): raw wall-clock ceilings flake on slow runners.'
-};
+// runners (see the timing policy there). The `performance` global is banned
+// outright (aliases like `const p = performance` included), and `now()` read
+// off a global's `performance`; stubbing the Performance API through a
+// global's property stays allowed, as does `Date.now()` for timestamps.
+const rawTimingMessage =
+  'Time work in tests through vitest.shared.ts (linearScaling, relativeCost, timeRun): raw wall-clock ceilings flake on slow runners.';
+const rawTimingGlobalRestriction = [{ name: 'performance', message: rawTimingMessage }];
+const rawTimingSyntaxRestriction = [
+  {
+    selector: `MemberExpression[property.name='now'] > MemberExpression.object[property.name='performance'] > Identifier.object[name=${globalObject}]`,
+    message: rawTimingMessage
+  }
+];
 
 // Design-system internals: Kobalte is only allowed inside components/ui/ —
 // every other surface consumes its headless primitives through the typed
@@ -441,14 +447,20 @@ export default tseslint.config(
   },
 
   // Unit tests: wall-clock reads go through the shared timing helpers (the
-  // local-only detection bench keeps its own medians). The namespace-global
-  // ban is restated for the files the shipped-code block covers (last
-  // matching config wins).
+  // local-only detection bench keeps its own medians).
   {
     files: ['**/*.test.{ts,tsx}'],
     ignores: ['lib/detection/bench/**'],
     rules: {
-      'no-restricted-properties': ['error', rawTimingRestriction]
+      'no-restricted-globals': ['error', ...rawTimingGlobalRestriction],
+      // The strict block's selectors restated: last matching config wins.
+      'no-restricted-syntax': [
+        'error',
+        ...bannedDynamicImportRestriction,
+        ...beaconDynamicImportRestriction,
+        ...extensionApiDynamicImportRestriction,
+        ...rawTimingSyntaxRestriction
+      ]
     }
   },
   {
@@ -459,7 +471,15 @@ export default tseslint.config(
       'entrypoints/{main-world,ua-identity}/**'
     ],
     rules: {
-      'no-restricted-properties': ['error', ...extensionApiGlobalRestriction, rawTimingRestriction]
+      // The shipped-code block's selectors restated: last matching config wins.
+      'no-restricted-syntax': [
+        'error',
+        ...bannedDynamicImportRestriction,
+        ...beaconDynamicImportRestriction,
+        ...extensionApiDynamicImportRestriction,
+        ...extensionApiGlobalReadRestriction,
+        ...rawTimingSyntaxRestriction
+      ]
     }
   }
 );

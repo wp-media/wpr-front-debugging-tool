@@ -11,6 +11,7 @@ import {
   comparisonTimeoutMs,
   interleavedBest,
   linearScaling,
+  plainRead,
   relativeCost,
   timeRun,
   type Clock
@@ -247,6 +248,16 @@ describe('relativeCost', () => {
     expect(compare([20_000], [1], 3).cost.violation).toBe(
       'one run took 20000 ms (backstop 15000 ms)'
     );
+  });
+});
+
+describe('plainRead', () => {
+  it('sums the char codes of every pass (32-bit)', () => {
+    expect(plainRead('ab')).toBe(195);
+    expect(plainRead('ab', 3)).toBe(585);
+    expect(plainRead('ab', 0)).toBe(0);
+    expect(plainRead('')).toBe(0);
+    expect(plainRead('\uffff'.repeat(40_000), 1_000)).toBe((65_535 * 40_000 * 1_000) | 0);
   });
 });
 

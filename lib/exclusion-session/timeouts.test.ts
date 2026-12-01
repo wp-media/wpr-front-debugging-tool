@@ -3,7 +3,13 @@
  * throws, default timer; the deadline-only retry) and the declared host bounds' arithmetic.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { RELATIVE_COST, RELATIVE_COST_TIMEOUT_MS, relativeCost } from '../../vitest.shared';
+import {
+  PLAIN_READ_NS_PER_CHAR,
+  RELATIVE_COST,
+  RELATIVE_COST_TIMEOUT_MS,
+  plainRead,
+  relativeCost
+} from '../../vitest.shared';
 import type { ScheduleTimer } from '../messaging/bounded-ask';
 import { EMPTY_EXCLUSION_SET, type ExclusionSet } from '../exclusion-builder/set';
 import { analysisWorkBudget, analyzeRegexRisk } from '../exclusion-builder/regex-risk';
@@ -535,37 +541,52 @@ describe('prevalidation CPU', () => {
     rows.reduce((total, row) => total + analyzeRegexRisk(row).work, 0);
 
   /**
-   * The heaviest shape's time per work unit, as a multiple of a plain
-   * shape's on the same machine. Uniform by design (measured 1.1–1.2×, with
-   * coverage, throttled or not); an uncharged step multiplies it.
+   * How far the heaviest shape's measured time may exceed what the declared
+   * rate predicts on this machine (its work × {@link PREVALIDATION_NS_PER_WORK_UNIT},
+   * scaled by the machine's speed at plain reads against the development
+   * machine's). An uncharged step, or any slowdown of the charged work,
+   * multiplies it. Measured 0.24–0.38 (with or without coverage, throttled
+   * cores included): the declared rate is conservative, and 2 leaves ≥ 5×
+   * headroom for machines whose plain reads and analysis compare differently.
    */
-  const MAX_UNIT_COST_RATIO = 3;
+  const MAX_RATE_EXCESS = 2;
 
-  /** An adversarial set's prevalidation ceiling, as a multiple of a plain set's. */
-  const MAX_PREVALIDATION_RATIO = 15;
+  /** Plain reads of the set's text in the rate baseline: sized to the analysis's order of time. */
+  const RATE_READ_PASSES = 256;
+
+  /** Plain reads of the set's text in the smoke baseline: sized to prevalidation's order of time. */
+  const SMOKE_READ_PASSES = 256;
+
+  /**
+   * Prevalidation's ceiling, as a multiple of {@link SMOKE_READ_PASSES} plain
+   * reads of the set. Measured 1.8–2.2× with or without coverage, throttled
+   * cores included: a gross-only bound with ≥ 2.7× headroom.
+   */
+  const MAX_PREVALIDATION_COST = 6;
 
   it(
-    'links work to time: the heaviest shape costs no more per unit than a plain one',
+    'links work to time: the heaviest shape runs near the declared ns per work unit',
     () => {
-      // Work is the gate; this pins it as a faithful proxy for time on the
-      // machine at hand (the declared rate is the development machine's).
+      // Work is the gate; this pins its declared exchange rate to real time on
+      // the machine at hand, through independent work (plain reads) whose
+      // development-machine rate is declared too.
       const heavy = rowsOf(
         capSizedSet(
           (row, index) => `${escape(0x3000 + 2 * (row * 400 + index))}?`,
           ['(?i:(?:\\u00ff', ')*)']
         )
       );
-      const plain = rowsOf(
-        capSizedSet((row, index) => `${escape(0x100 + row * 400 + index)}|`, ['(?:', 'q)+'])
-      );
       analyzeRegexRisk('(?i:a)'); // build the one-time case index outside the timing
-      const heavyWork = analyzeAll(heavy);
-      const plainWork = analyzeAll(plain);
-      expect(heavyWork).toBeGreaterThan(PREVALIDATION_WORK_BOUND / 3);
+      const work = analyzeAll(heavy);
+      expect(work).toBeGreaterThan(PREVALIDATION_WORK_BOUND / 3);
+      const text = heavy.join('');
+      const predictedRatio =
+        (work * PREVALIDATION_NS_PER_WORK_UNIT) /
+        (text.length * RATE_READ_PASSES * PLAIN_READ_NS_PER_CHAR);
       const cost = relativeCost(
         () => analyzeAll(heavy),
-        () => analyzeAll(plain),
-        (MAX_UNIT_COST_RATIO * heavyWork) / plainWork
+        () => plainRead(text, RATE_READ_PASSES),
+        MAX_RATE_EXCESS * predictedRatio
       );
       expect(cost.violation).toBeUndefined();
     },
@@ -573,37 +594,25 @@ describe('prevalidation CPU', () => {
   );
 
   it(
-    'smoke: a cap-sized adversarial set prevalidates at a small multiple of a plain one',
+    'smoke: a cap-sized adversarial set prevalidates at a bounded multiple of plain reads of it',
     () => {
       // Wall clock is not the gate (the work bound above is): this only
-      // catches a gross regression on adversarial rows. Measured 4–5× a plain
-      // set of the same size (both cold), with or without coverage.
-      // Fresh sets per timed round: prevalidation memoizes row verdicts, so a
-      // repeated set would time the memo, not the work.
-      const freshSets = (
-        unitFor: (row: number, index: number, round: number) => string,
-        wrap: readonly [string, string]
-      ): (() => void) => {
-        const sets = Array.from({ length: RELATIVE_COST.runs }, (_, round) =>
-          capSizedSet((row, index) => unitFor(row, index, round), wrap)
-        );
-        let next = 0;
-        return () => {
-          prevalidateExclusionSet(sets[next++] ?? EMPTY_EXCLUSION_SET);
-        };
-      };
-      const cost = relativeCost(
-        freshSets(
-          (row, index, round) =>
-            `[^${escape(((row * 400 + index + 7 + round * 9973) % 0xfffe) + 1)}]`,
+      // catches a gross regression, against independent work (plain reads),
+      // so a slowdown of every row cannot cancel out. Fresh sets per timed
+      // round: prevalidation memoizes row verdicts, so a repeated set would
+      // time the memo, not the work.
+      const sets = Array.from({ length: RELATIVE_COST.runs }, (_, round) =>
+        capSizedSet(
+          (row, index) => `[^${escape(((row * 400 + index + 7 + round * 9973) % 0xfffe) + 1)}]`,
           CASE_SCOPE
-        ),
-        freshSets(
-          (row, index, round) =>
-            `${escape(0x100 + ((row * 400 + index + round * 9973) % 0xfe00))}|`,
-          ['(?:', 'q)+']
-        ),
-        MAX_PREVALIDATION_RATIO
+        )
+      );
+      const text = rowsOf(sets[0] ?? EMPTY_EXCLUSION_SET).join('');
+      let next = 0;
+      const cost = relativeCost(
+        () => prevalidateExclusionSet(sets[next++] ?? EMPTY_EXCLUSION_SET),
+        () => plainRead(text, SMOKE_READ_PASSES),
+        MAX_PREVALIDATION_COST
       );
       expect(cost.violation).toBeUndefined();
     },
