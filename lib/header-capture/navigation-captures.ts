@@ -6,7 +6,8 @@
  * script) travel separate channels, so an ask can arrive before its own
  * navigation's capture. Answering from a tab-only cache then serves the
  * previous navigation's capture. Here an ask is answered only by a capture
- * of the same document key, and waits a bounded time for it otherwise.
+ * of the same document key; it waits (bounded) only while a request of the
+ * tab is in flight — the one case where its capture can still come.
  *
  * Per tab, one state:
  * - `loading` — a main-frame request started and its response has not been
@@ -17,7 +18,11 @@
  *   the background before the document that request creates can ask — it
  *   fires before the request is even sent.
  * - `captured` — the latest response's key and capture (null = the response
- *   had nothing servable; it still answers its own document at once).
+ *   had nothing servable; it still answers its own document at once). An ask
+ *   for another key answers null at once: with no request in flight, its
+ *   document came without a request event (served by the site's service
+ *   worker, or a store emptied by a background restart), so no capture of
+ *   it can follow. An unknown tab answers the same way.
  *
  * Waiters settle on: a capture of their key (served), a capture of another
  * key (null — their own response, which precedes any later one, never
@@ -110,13 +115,14 @@ export class NavigationCaptures<T> {
 
   /**
    * The capture of the asking document: at once when the tab's capture is
-   * that document's, else after waiting (bounded) for it — never another
-   * document's capture.
+   * that document's, after a bounded wait while a request of the tab is in
+   * flight, else null at once — never another document's capture.
    *
    * @param tabId The asking document's tab.
    * @param url The asking document's URL.
-   * @returns The capture, or null (none servable, an unkeyable URL, another
-   *   navigation's response arrived instead, the bound passed, the tab closed).
+   * @returns The capture, or null (none servable, an unkeyable URL, no
+   *   request in flight, another navigation's response arrived instead, the
+   *   bound passed, the tab closed).
    */
   ask(tabId: number, url: string): Promise<T | null> {
     const key = documentKey(url);
@@ -127,7 +133,7 @@ export class NavigationCaptures<T> {
       this.#put(tabId, state);
       return Promise.resolve(state.capture);
     }
-    return this.#wait(tabId, key);
+    return state?.phase === 'loading' ? this.#wait(tabId, key) : Promise.resolve(null);
   }
 
   /**

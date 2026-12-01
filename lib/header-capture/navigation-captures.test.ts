@@ -82,21 +82,21 @@ describe('NavigationCaptures', () => {
     await expect(store.ask(1, 'https://site.test/page?a=1#section')).resolves.toBe('rows');
     store.captured(2, 'https://u:p@site.test/page', 'creds');
     await expect(store.ask(2, PAGE)).resolves.toBe('creds');
-    const otherQuery = track(store.ask(1, 'https://site.test/page?a=2'));
-    clock.advance(WAIT_MS);
-    await flush();
-    expect(otherQuery).toEqual({ done: true, value: null });
+    await expect(store.ask(1, 'https://site.test/page?a=2')).resolves.toBeNull();
+    expect(clock.armed()).toBe(0);
   });
 
-  it('rejects a stale URL: the previous page never answers the new document', async () => {
+  it('rejects a stale URL at once when no request is in flight (a service-worker-served page)', async () => {
     const { store, clock } = setup();
     store.captured(1, OTHER, 'previous page');
-    const ask = track(store.ask(1, PAGE));
-    await flush();
-    expect(ask.done).toBe(false);
-    clock.advance(WAIT_MS);
-    await flush();
-    expect(ask).toEqual({ done: true, value: null });
+    await expect(store.ask(1, PAGE)).resolves.toBeNull();
+    expect(clock.armed()).toBe(0);
+  });
+
+  it('answers an unknown tab null at once (no request seen: restart, eviction)', async () => {
+    const { store, clock } = setup();
+    await expect(store.ask(7, PAGE)).resolves.toBeNull();
+    expect(clock.armed()).toBe(0);
   });
 
   it('serves a capture arriving within the bound to the waiting ask', async () => {
@@ -113,6 +113,7 @@ describe('NavigationCaptures', () => {
 
   it('answers null at the bound; a later capture serves only later asks', async () => {
     const { store, clock } = setup();
+    store.navigationStarted(1);
     const ask = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS);
     await flush();
@@ -157,6 +158,7 @@ describe('NavigationCaptures', () => {
 
   it("another document's capture settles a waiter null at once (its own never comes)", async () => {
     const { store, clock } = setup();
+    store.navigationStarted(1);
     const ask = track(store.ask(1, PAGE));
     store.captured(1, OTHER, 'next page');
     await flush();
@@ -182,6 +184,7 @@ describe('NavigationCaptures', () => {
 
   it('an unkeyable response URL is a capture that answers nothing', async () => {
     const { store } = setup();
+    store.navigationStarted(1);
     const ask = track(store.ask(1, PAGE));
     store.captured(1, 'data:text/html,x', 'rows');
     await flush();
@@ -190,6 +193,7 @@ describe('NavigationCaptures', () => {
 
   it('keeps tabs apart: a capture settles only its own tab’s waiters', async () => {
     const { store } = setup();
+    store.navigationStarted(2);
     const ask = track(store.ask(2, PAGE));
     store.captured(1, PAGE, 'tab 1');
     await flush();
@@ -202,15 +206,13 @@ describe('NavigationCaptures', () => {
   it('forget drops the capture and settles pending asks null, timers cleared', async () => {
     const { store, clock } = setup();
     store.captured(1, PAGE, 'rows');
+    store.navigationStarted(1);
     const pending = track(store.ask(1, OTHER));
     store.forget(1);
     await flush();
     expect(pending).toEqual({ done: true, value: null });
     expect(clock.armed()).toBe(0);
-    const after = track(store.ask(1, PAGE));
-    clock.advance(WAIT_MS);
-    await flush();
-    expect(after).toEqual({ done: true, value: null });
+    await expect(store.ask(1, PAGE)).resolves.toBeNull();
     expect(() => {
       store.forget(99);
     }).not.toThrow();
@@ -218,6 +220,7 @@ describe('NavigationCaptures', () => {
 
   it('caps pending asks per tab: the oldest settles null first', async () => {
     const { store, clock } = setup();
+    store.navigationStarted(1);
     const first = track(store.ask(1, PAGE));
     const second = track(store.ask(1, PAGE));
     const third = track(store.ask(1, PAGE));
@@ -232,6 +235,7 @@ describe('NavigationCaptures', () => {
 
   it('a timed-out waiter leaves the queue; its siblings still settle on the capture', async () => {
     const { store, clock } = setup();
+    store.navigationStarted(1);
     const early = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS / 2);
     const late = track(store.ask(1, PAGE));
@@ -250,10 +254,8 @@ describe('NavigationCaptures', () => {
     store.captured(4, PAGE, 'tab 4');
     await expect(store.ask(1, PAGE)).resolves.toBe('tab 1');
     await expect(store.ask(4, PAGE)).resolves.toBe('tab 4');
-    const evicted = track(store.ask(2, PAGE));
-    clock.advance(WAIT_MS);
-    await flush();
-    expect(evicted).toEqual({ done: true, value: null });
+    await expect(store.ask(2, PAGE)).resolves.toBeNull();
+    expect(clock.armed()).toBe(0);
   });
 
   it('rejects bounds that are not positive integers', () => {
@@ -266,6 +268,7 @@ describe('NavigationCaptures', () => {
 
   it('defaults to the platform timer', async () => {
     const store = new NavigationCaptures<string>({ capacity: 1, waitMs: 1, waitersPerTab: 1 });
+    store.navigationStarted(1);
     await expect(store.ask(1, PAGE)).resolves.toBeNull();
   });
 });
