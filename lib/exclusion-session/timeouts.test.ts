@@ -559,8 +559,8 @@ describe('prevalidation CPU', () => {
 
   /**
    * Prevalidation's ceiling, as a multiple of {@link SMOKE_READ_PASSES} plain
-   * reads of the set. Measured 1.8–2.2× with or without coverage, throttled
-   * cores included: a gross-only bound with ≥ 2.7× headroom.
+   * reads of the set. Measured 1.8–2.5× with or without coverage, throttled
+   * cores included: a gross-only bound with ≥ 2.4× headroom.
    */
   const MAX_PREVALIDATION_COST = 6;
 

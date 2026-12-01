@@ -53,8 +53,9 @@ export function filterDisabledLoadNoise(log: string, type: string): boolean | un
  *   cores (`taskpolicy -c background` on macOS), so no runner can reach it.
  * Wall-clock reads outside these helpers are lint-banned (the `performance`
  * global, aliases included, and `now()` on a global's `performance`). Not
- * covered: `Date.now()` (tests use it for legitimate timestamps) and computed
- * reads like `globalThis['performance']` — never time work with either.
+ * covered: `Date.now()` (tests use it for legitimate timestamps), computed
+ * reads like `globalThis['performance']` and cast reads like
+ * `(globalThis as X).performance.now()` — never time work with any of them.
  * Comparisons take the best of interleaved rounds: noise (GC, scheduling, a
  * loaded runner) only ever adds time, so the minimum estimates the work's own
  * cost, and interleaving shows both sides the same machine state.
@@ -80,8 +81,10 @@ export function plainRead(text: string, passes = 1): number {
 
 /**
  * What {@link plainRead} costs per character on the development machine
- * (Node 24, warm, no coverage; measured 1.3–1.5 ns), so a test can turn a
- * rate declared on that machine into this machine's time.
+ * (Node 24, warm, no coverage), so a test can turn a rate declared on that
+ * machine into this machine's time. Measured 1.26–1.63 ns in plain Node;
+ * inside vitest 0.76–1.31 ns depending on the run. A faster read than this
+ * makes a bound derived from it stricter than nominal, never looser.
  */
 export const PLAIN_READ_NS_PER_CHAR = 1.5;
 
