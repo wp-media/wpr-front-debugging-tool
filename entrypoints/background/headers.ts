@@ -2,9 +2,11 @@
  * Main-frame response header capture.
  *
  * A `webRequest.onResponseStarted` listener records each top-level frame's
- * response headers per tab, and the `getPageHeaders` protocol request serves
- * a lookup of the sender's OWN tab (the id travels on the runtime sender —
- * a payload-borne id could be spoofed by any page-attached sender). This is
+ * response headers per tab and response URL, and the `getPageHeaders`
+ * protocol request serves the asking document's capture from the sender's
+ * OWN tab (the id travels on the runtime sender — a payload-borne id could
+ * be spoofed by any page-attached sender; the payload only names the
+ * document, waited for when its response event trails the ask). This is
  * the data source for the panel's Server / Known Platform cards and header
  * pages. Values are redacted at capture: a credential, cookie or token in a
  * response header never reaches the cache, the content script or the panel.
@@ -24,11 +26,18 @@
 import { parsePageHeaders } from '../../lib/messaging/validate';
 import { redactPageHeader } from '../../lib/redaction/headers';
 import { boundPageHeaders } from '../../lib/messaging/payload-bounds';
-import { numericTabId, resolveSenderTabId } from '../../lib/messaging/sender';
+import {
+  numericTabId,
+  resolveTopFrameSender,
+  type LooseMessageSender
+} from '../../lib/messaging/sender';
+import { PAGE_HEADERS_WAIT_MS, parsePageHeadersAsk } from '../../lib/messaging/page-headers';
+import { NavigationCaptures } from '../../lib/header-capture/navigation-captures';
+import type { ScheduleTimer } from '../../lib/messaging/bounded-ask';
 import { createLogger } from '../../lib/logger';
 import { URL_PATTERNS } from '../../lib/wp-rocket/constants';
 import { onMessage } from '../../lib/messaging';
-import type { PageHeaderCapture, PageHeaders } from '../../lib/wp-rocket/types';
+import type { PageHeaderCapture } from '../../lib/wp-rocket/types';
 import type { BadgeRuntime } from './badge';
 import type { SimMainFrameHook } from './device-simulation';
 
@@ -36,11 +45,14 @@ const log = createLogger('headers');
 
 /**
  * Cached tabs cap: browsers comfortably exceed hundreds of open tabs and an
- * unbounded per-tab map would grow for the service worker's whole life. 100
+ * unbounded per-tab map would grow for the background's whole life. 100
  * recent tabs keep the hot set (active work + multi-window debugging) while
  * idle tabs age out exactly like the pages they carried.
  */
 export const HEADER_CACHE_CAPACITY = 100;
+
+/** Pending header asks per tab (one per document; a few cover stale ones). */
+const HEADER_WAITERS_PER_TAB = 4;
 
 /** A captured header row before validation, as the webRequest event hands it. */
 export interface RawResponseHeader {
@@ -53,102 +65,103 @@ export interface RawResponseHeader {
 /** The capture's storage seam — [`CachedTabHeaders`] is the implementation. */
 export interface HeaderCaptureStore {
   /** See `CachedTabHeaders.store` for the contract (reset-on-absent, validated entries). */
-  store(tabId: number, headers: readonly RawResponseHeader[] | undefined): boolean;
+  store(tabId: number, url: string, headers: readonly RawResponseHeader[] | undefined): boolean;
 }
 
 /**
- * The per-tab header cache. Storage and lookup are pure over a least-
- * recently-used Map (insertion order doubles as recency: a `get`/`set`
- * re-inserts, making the entry the last to evict; a `has`-style check never
- * rescues an idle entry) so both behaviors are testable without the
- * `webRequest` event: every entry in is validated, and the cap evicts the
- * OLDEST read — a queried tab is the last candidate for eviction.
+ * Turn raw response rows into the servable capture, in order:
+ * 1. **redact** — every row through the rule on its full value
+ *    (secret-bearing values withheld, URL values reduced), so the cache
+ *    and every surface it serves only ever hold the redacted form;
+ * 2. **bound** — rows beyond the cap dropped, long names/values clipped,
+ *    the capture marked `truncated` (one large CSP or `Link` header is
+ *    page reality and must not erase every other row);
+ * 3. **validate** — only malformed shapes reject.
+ *
+ * @param headers Raw rows as delivered by the event.
+ * @returns The capture, or null when a row is malformed.
+ */
+function sanitizeCapture(headers: readonly RawResponseHeader[]): PageHeaderCapture | null {
+  const redacted = headers.map((row) => {
+    const normalized =
+      typeof row.value === 'string' ? { name: row.name, value: row.value } : { name: row.name };
+    // A malformed name is left for the validator to reject (the rule reads
+    // names as strings); every well-formed row is redacted HERE, before it
+    // is stored, served or even bounded — the full value is what the rule
+    // judges, and no raw secret outlives this call.
+    return typeof normalized.name === 'string' ? redactPageHeader(normalized) : normalized;
+  });
+  const bounded = boundPageHeaders(redacted);
+  const validated = parsePageHeaders(bounded.headers);
+  if (validated === null) return null;
+  return bounded.truncated === true
+    ? { headers: validated, truncated: true }
+    : { headers: validated };
+}
+
+/**
+ * The header cache: sanitized captures in the navigation-keyed store, which
+ * answers an ask only with its own document's capture (waiting, bounded,
+ * when the ask outruns the response event) and evicts the least recently
+ * used tab past {@link HEADER_CACHE_CAPACITY}.
  */
 export class CachedTabHeaders implements HeaderCaptureStore {
-  #cache = new Map<number, PageHeaderCapture>();
+  readonly #captures: NavigationCaptures<PageHeaderCapture>;
 
-  private setFresh(tabId: number, capture: PageHeaderCapture): void {
-    this.#cache.delete(tabId);
-    this.#cache.set(tabId, capture);
-    const over = this.#cache.size - HEADER_CACHE_CAPACITY;
-    if (over <= 0) return;
-    // One call only crosses the cap by one; delete the single oldest key.
-    const oldest = this.#cache.keys().next();
-    if (oldest.done !== true) this.#cache.delete(oldest.value);
-  }
-
-  /**
-   * Store or reset one tab's headers. Every capture starts by clearing the
-   * tab: rows failing validation must not silently keep the previous page's
-   * headers alive under the new page's tab. Then, in order:
-   * 1. **redact** — every row through the rule on its full value
-   *    (secret-bearing values withheld, URL values reduced), so the cache
-   *    and every surface it serves only ever hold the redacted form;
-   * 2. **bound** — rows beyond the cap dropped, long names/values clipped,
-   *    the capture marked `truncated` (one large CSP or `Link` header is
-   *    page reality and must not erase every other row);
-   * 3. **validate** — only malformed shapes reject.
-   *
-   * @param headers Raw rows as delivered by the event (possibly absent).
-   * @returns True when usable rows were stored, false when the tab has none.
-   */
-  store(tabId: number, headers: readonly RawResponseHeader[] | undefined): boolean {
-    this.#cache.delete(tabId);
-    if (headers === undefined) return false;
-    const redacted = headers.map((row) => {
-      const normalized =
-        typeof row.value === 'string' ? { name: row.name, value: row.value } : { name: row.name };
-      // A malformed name is left for the validator to reject (the rule reads
-      // names as strings); every well-formed row is redacted HERE, before it
-      // is stored, served or even bounded — the full value is what the rule
-      // judges, and no raw secret outlives this call.
-      return typeof normalized.name === 'string' ? redactPageHeader(normalized) : normalized;
+  /** @param schedule Timer seam for tests; defaults to `setTimeout`. */
+  constructor(schedule?: ScheduleTimer) {
+    this.#captures = new NavigationCaptures({
+      capacity: HEADER_CACHE_CAPACITY,
+      waitMs: PAGE_HEADERS_WAIT_MS,
+      waitersPerTab: HEADER_WAITERS_PER_TAB,
+      ...(schedule === undefined ? {} : { schedule })
     });
-    const bounded = boundPageHeaders(redacted);
-    const validated = parsePageHeaders(bounded.headers);
-    if (validated === null) {
+  }
+
+  /**
+   * A main-frame request started in the tab: the previous page's capture
+   * stops answering (see `NavigationCaptures.navigationStarted`).
+   */
+  navigationStarted(tabId: number): void {
+    this.#captures.navigationStarted(tabId);
+  }
+
+  /**
+   * Store one main-frame response's capture, replacing the tab's previous
+   * one in every case: rows that are absent or fail validation become a
+   * "nothing servable" capture, so the previous page's rows never survive
+   * under the new page. An empty row list is stored but served as null (the
+   * consumer omits its header-derived cards on null, not on an empty list).
+   *
+   * @param url The response's (final) URL: the document key it answers.
+   * @param headers Raw rows as delivered by the event (possibly absent).
+   * @returns True when rows passed validation (empty included), else false.
+   */
+  store(tabId: number, url: string, headers: readonly RawResponseHeader[] | undefined): boolean {
+    const capture = headers === undefined ? null : sanitizeCapture(headers);
+    if (headers !== undefined && capture === null) {
       log.warn('Captured headers rejected (malformed rows)', { tabId });
-      return false;
     }
-    this.setFresh(
+    this.#captures.captured(
       tabId,
-      bounded.truncated === true ? { headers: validated, truncated: true } : { headers: validated }
+      url,
+      capture === null || capture.headers.length === 0 ? null : capture
     );
-    return true;
+    return capture !== null;
   }
 
   /**
-   * Take a tab's stored headers (a read refreshes the tab's recency — a
-   * queried tab is the last candidate for eviction, since the read counts as
-   * use).
+   * The asking document's capture (see `NavigationCaptures.ask`).
    *
-   * @returns The validated capture (rows + truncation mark), or null for
-   *   tabs with nothing usable stored.
+   * @returns The validated capture (rows + truncation mark), or null.
    */
-  takeCapture(tabId: number): PageHeaderCapture | null {
-    const stored = this.#cache.get(tabId);
-    if (stored === undefined) return null;
-    // An empty capture means nothing usable was served; the consumer omits
-    // its header-derived cards on null, not on an empty list.
-    if (stored.headers.length === 0) return null;
-    // A read refreshes the recency (delete + re-append to the end).
-    this.#cache.delete(tabId);
-    this.#cache.set(tabId, stored);
-    return stored;
+  ask(tabId: number, url: string): Promise<PageHeaderCapture | null> {
+    return this.#captures.ask(tabId, url);
   }
 
-  /**
-   * {@link takeCapture}'s rows alone (same recency effect).
-   *
-   * @returns The validated rows, or null for tabs with nothing usable stored.
-   */
-  take(tabId: number): PageHeaders | null {
-    return this.takeCapture(tabId)?.headers ?? null;
-  }
-
-  /** Drop a tab's rows (a page whose capture failed, or a closed tab). */
+  /** Drop a closed tab: its capture goes, its pending asks answer null. */
   forget(tabId: number): void {
-    this.#cache.delete(tabId);
+    this.#captures.forget(tabId);
   }
 }
 
@@ -159,6 +172,8 @@ export class CachedTabHeaders implements HeaderCaptureStore {
 export interface ResponseStartedEvent {
   /** The tab whose top-level document is loading; -1 and junk ids mean none. */
   tabId: number;
+  /** The response's URL (the final one, past any redirect): the capture's document key. */
+  url: string;
   /**
    * Raw rows as delivered. `undefined` is not an empty capture — it resets
    * the tab, so headers that never arrived can never leave the previous
@@ -199,7 +214,7 @@ export function handleResponseStarted(event: ResponseStartedEvent, deps: HeaderC
     return;
   }
   try {
-    deps.capture.store(tabId, event.responseHeaders);
+    deps.capture.store(tabId, event.url, event.responseHeaders);
   } catch (cause) {
     log.error('Header capture failed', { cause, tabId });
   }
@@ -221,18 +236,82 @@ export function handleResponseStarted(event: ResponseStartedEvent, deps: HeaderC
 }
 
 /**
+ * One main-frame request start (each redirect hop included) — the unit the
+ * `onBeforeRequest` listener runs: the tab's previous capture stops
+ * answering, so a same-URL reload's early ask waits for its own response.
+ *
+ * @param event The request details, narrowed to the tab.
+ * @param capture The header cache.
+ */
+export function handleRequestStarted(
+  event: { readonly tabId: number },
+  capture: Pick<CachedTabHeaders, 'navigationStarted'>
+): void {
+  const tabId = numericTabId(event.tabId);
+  if (tabId === null) return;
+  try {
+    capture.navigationStarted(tabId);
+  } catch (cause) {
+    log.error('Header navigation start failed', { cause, tabId });
+  }
+}
+
+/**
+ * Answer one `getPageHeaders` ask: only a tab's top-frame content script
+ * asks (the tab from the runtime sender, never the payload), for its own
+ * document's capture.
+ *
+ * @param sender The runtime sender, unvalidated.
+ * @param data The ask payload, unvalidated.
+ * @param capture The header cache.
+ * @returns The document's capture, or null (refused sender or payload,
+ *   nothing captured for that document within the wait).
+ */
+export async function answerHeaderAsk(
+  sender: LooseMessageSender | undefined,
+  data: unknown,
+  capture: Pick<CachedTabHeaders, 'ask'>
+): Promise<PageHeaderCapture | null> {
+  const tabId = resolveTopFrameSender(sender)?.tabId;
+  if (tabId === undefined) {
+    // No top frame of a tab behind the ask: nothing to look up, nothing to serve.
+    log.warn('Header ask from a sender without a top-frame tab ignored');
+    return null;
+  }
+  const ask = parsePageHeadersAsk(data);
+  if (ask === null) {
+    log.warn('Header ask with a malformed payload ignored', { tabId });
+    return null;
+  }
+  const served = await capture.ask(tabId, ask.url);
+  log.debug(served === null ? 'No headers for the document' : 'Headers served for tab', { tabId });
+  return served;
+}
+
+/**
  * Register the header-capture runtime. Runs once per service worker start:
  * the response listener delegates to `handleResponseStarted` (its effects
  * are guarded there), the badge runtime is notified on every main-frame
  * response so navigation can clear a stale badge before the page even finishes
  * loading, the simulated-device session drops its tab rule on the same
- * signal, and closed tabs drop both their rows and badge state.
+ * signal, a request start retires the tab's capture (see
+ * `handleRequestStarted`), and closed tabs drop both their rows (pending
+ * asks answer null) and badge state.
  *
  * @param badge Badge runtime whose per-tab badge a main-frame response clears.
  * @param sim Simulated-device sessions whose tab rule a main-frame response ends.
  */
 export function initHeaderCapture(badge: BadgeRuntime, sim: SimMainFrameHook): void {
   const capture = new CachedTabHeaders();
+
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      handleRequestStarted(details, capture);
+      // Observe only: the request proceeds untouched.
+      return undefined;
+    },
+    { urls: [...URL_PATTERNS], types: ['main_frame'] }
+  );
 
   browser.webRequest.onResponseStarted.addListener(
     (details) => {
@@ -251,15 +330,5 @@ export function initHeaderCapture(badge: BadgeRuntime, sim: SimMainFrameHook): v
     }
   });
 
-  onMessage('getPageHeaders', ({ sender }) => {
-    const tabId = resolveSenderTabId(sender);
-    if (tabId === null) {
-      // No usable tab on the sender: nothing to look up, nothing to serve.
-      log.warn('Tabless sender ignored');
-      return null;
-    }
-    const served = capture.takeCapture(tabId);
-    if (served !== null) log.debug('Headers served for tab', { tabId });
-    return served;
-  });
+  onMessage('getPageHeaders', ({ sender, data }) => answerHeaderAsk(sender, data, capture));
 }
