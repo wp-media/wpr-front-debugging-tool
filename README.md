@@ -38,11 +38,23 @@ pnpm install --frozen-lockfile
 pnpm dev                 # dev build + watch → load .output/chrome-mv3 unpacked (pnpm dev:firefox)
 pnpm compile && pnpm lint && pnpm format:check && pnpm test   # types, eslint, prettier, unit tests + coverage
 pnpm build && pnpm build:firefox && pnpm check:budgets && pnpm check:html   # builds + size/HTML gates
-pnpm zip                 # store zip → .output/ (pnpm zip:firefox also writes the AMO sources zip; rebuild steps: store/listing.md reviewer notes)
+pnpm zip                 # store zip → .output/ (pnpm zip:firefox also writes the AMO sources zip; rebuild: Building from source)
 pnpm test:e2e            # browser tier, local only (tests/e2e/README.md); local WP site: docs/local-site-runbook.md
 ```
 
 Every script, the stack and the repository rules: [`AGENTS.md`](AGENTS.md). Store copy, permission justifications and assets: [`store/`](store/). Release changes: [`CHANGELOG.md`](CHANGELOG.md). Icons: edit `branding/icon.svg` (size table `lib/branding/icons.ts`), then `pnpm icons` and `pnpm store:assets`.
+
+## Building from source
+
+Rebuilds the Firefox add-on from the source zip (or a clean checkout). Needs Node.js >= 24.20.0 (`engines`) and pnpm 12.9.1 (`packageManager`):
+
+```bash
+corepack enable                  # installs the packageManager pnpm (or: npm install -g pnpm@12.9.1)
+pnpm install --frozen-lockfile   # exact lockfile versions
+pnpm build:firefox               # the add-on → .output/firefox-mv2
+```
+
+Compare `.output/firefox-mv2` with the submitted add-on. Optional: `pnpm zip:firefox` also zips it (`.output/wpr-front-debugging-tool-<version>-firefox.zip`) and the sources; it needs git installed and, inside a git checkout, a clean one (it refuses untracked non-ignored files).
 
 ## Architecture
 
@@ -65,7 +77,7 @@ Every script, the stack and the repository rules: [`AGENTS.md`](AGENTS.md). Stor
 - **Downloads without user data:** the Known Conflicts list (`apps.wpr-support.com`) and WP Rocket's latest exclusion list (`b.rucss.wp-rocket.me`), the Known Conflicts list fetched on every hourly check, at browser start and on a manual update; the exclusion list checked hourly and refreshed 24 h after its last success; JSON data, validated, never executed.
 - **Everything else stays local:** no analytics or telemetry. Options and per-site widget choices sit in the browser's sync storage (they roam with the user's own browser sync); exclusion sets, widget positions, panel layout, tool settings and the cached data files in local storage; builder sessions in session storage. Page data is shown in the tool or logged under `[WPR FDT]` in masked shapes (counts, versions — never markup, scripts or full addresses; a builder session page's origin + path at most). The live tools send nothing: the Beacon Tester runs the bundled `wp-rocket-scripts` beacon without asking or saving anything on the site.
 
-Full store disclosure: [`store/listing.md`](store/listing.md#data-use--privacy-fields); privacy policy: [`store/privacy-policy.md`](store/privacy-policy.md).
+Privacy policy, including the Chrome Web Store Limited Use disclosure: <https://gist.github.com/sandyfzu/222932cdcd43cedc9ae635880d65ac07> (source: [`store/privacy-policy.md`](store/privacy-policy.md)). Full store disclosure: [`store/listing.md`](store/listing.md#data-use--privacy-fields).
 
 ## Known limitation: Firefox scrollbars
 
