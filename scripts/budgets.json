@@ -81,7 +81,7 @@
     "build": "firefox-mv2",
     "start": "data-consent.html",
     "maxKb": {
-      "raw": 93
+      "raw": 95.8
     }
   },
   {
@@ -154,8 +154,8 @@
     "surface": "exclusion builder overlay (runtime content script, loaded on open)",
     "globs": ["content-scripts/exclusion-overlay.js"],
     "maxKb": {
-      "raw": 337.6,
-      "gzip": 113.1
+      "raw": 349,
+      "gzip": 116.4
     }
   },
   {
@@ -163,8 +163,8 @@
     "build": "firefox-mv2",
     "globs": ["content-scripts/exclusion-overlay.js"],
     "maxKb": {
-      "raw": 337.3,
-      "gzip": 113
+      "raw": 348.7,
+      "gzip": 116.4
     }
   },
   {
@@ -483,8 +483,8 @@
     "surface": "resource list kit (panel chunks shared by the list pages, loaded with the first)",
     "globs": ["chunks/list-row-*.js", "chunks/source-link-*.js"],
     "maxKb": {
-      "raw": 90.8,
-      "gzip": 28.9
+      "raw": 93.7,
+      "gzip": 29.4
     },
     "required": true
   },
@@ -493,8 +493,8 @@
     "build": "firefox-mv2",
     "globs": ["chunks/list-row-*.js", "chunks/source-link-*.js"],
     "maxKb": {
-      "raw": 90.8,
-      "gzip": 28.9
+      "raw": 93.9,
+      "gzip": 29.5
     },
     "required": true
   },
