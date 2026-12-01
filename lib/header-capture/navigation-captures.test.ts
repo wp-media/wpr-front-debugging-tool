@@ -70,7 +70,7 @@ const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 
 describe('NavigationCaptures', () => {
   it('serves a matching capture at once, without arming a timer', async () => {
     const { store, clock } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     store.captured(1, PAGE, 'rows');
     await expect(store.ask(1, PAGE)).resolves.toBe('rows');
     expect(clock.armed()).toBe(0);
@@ -102,7 +102,7 @@ describe('NavigationCaptures', () => {
   it('serves a capture arriving within the bound to the waiting ask', async () => {
     const { store, clock } = setup();
     store.captured(1, OTHER, 'previous page');
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const ask = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS - 1);
     store.captured(1, PAGE, 'own rows');
@@ -113,7 +113,7 @@ describe('NavigationCaptures', () => {
 
   it('answers null at the bound; a later capture serves only later asks', async () => {
     const { store, clock } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const ask = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS);
     await flush();
@@ -127,7 +127,7 @@ describe('NavigationCaptures', () => {
   it('a same-URL reload never serves the previous load: the request start retires it', async () => {
     const { store, clock } = setup();
     store.captured(1, PAGE, 'first load');
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const early = track(store.ask(1, PAGE));
     await flush();
     expect(early.done).toBe(false);
@@ -136,7 +136,7 @@ describe('NavigationCaptures', () => {
     expect(early).toEqual({ done: true, value: 'second load' });
 
     // A reload whose response never arrives: null at the bound, never the old load.
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const orphan = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS);
     await flush();
@@ -146,8 +146,8 @@ describe('NavigationCaptures', () => {
   it('a redirect answers the final URL: hops keep the ask waiting', async () => {
     const { store } = setup();
     store.captured(1, OTHER, 'previous page');
-    store.navigationStarted(1); // requested URL
-    store.navigationStarted(1); // redirect hop to the final URL
+    store.navigationStarted(1, 'req'); // requested URL
+    store.navigationStarted(1, 'req'); // redirect hop to the final URL (same request id)
     const ask = track(store.ask(1, PAGE));
     await flush();
     expect(ask.done).toBe(false);
@@ -158,7 +158,7 @@ describe('NavigationCaptures', () => {
 
   it("another document's capture settles a waiter null at once (its own never comes)", async () => {
     const { store, clock } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const ask = track(store.ask(1, PAGE));
     store.captured(1, OTHER, 'next page');
     await flush();
@@ -184,7 +184,7 @@ describe('NavigationCaptures', () => {
 
   it('an unkeyable response URL is a capture that answers nothing', async () => {
     const { store } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const ask = track(store.ask(1, PAGE));
     store.captured(1, 'data:text/html,x', 'rows');
     await flush();
@@ -193,7 +193,7 @@ describe('NavigationCaptures', () => {
 
   it('keeps tabs apart: a capture settles only its own tab’s waiters', async () => {
     const { store } = setup();
-    store.navigationStarted(2);
+    store.navigationStarted(2, 'req');
     const ask = track(store.ask(2, PAGE));
     store.captured(1, PAGE, 'tab 1');
     await flush();
@@ -206,7 +206,7 @@ describe('NavigationCaptures', () => {
   it('forget drops the capture and settles pending asks null, timers cleared', async () => {
     const { store, clock } = setup();
     store.captured(1, PAGE, 'rows');
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const pending = track(store.ask(1, OTHER));
     store.forget(1);
     await flush();
@@ -220,7 +220,7 @@ describe('NavigationCaptures', () => {
 
   it('caps pending asks per tab: the oldest settles null first', async () => {
     const { store, clock } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const first = track(store.ask(1, PAGE));
     const second = track(store.ask(1, PAGE));
     const third = track(store.ask(1, PAGE));
@@ -235,7 +235,7 @@ describe('NavigationCaptures', () => {
 
   it('a timed-out waiter leaves the queue; its siblings still settle on the capture', async () => {
     const { store, clock } = setup();
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     const early = track(store.ask(1, PAGE));
     clock.advance(WAIT_MS / 2);
     const late = track(store.ask(1, PAGE));
@@ -268,7 +268,47 @@ describe('NavigationCaptures', () => {
 
   it('defaults to the platform timer', async () => {
     const store = new NavigationCaptures<string>({ capacity: 1, waitMs: 1, waitersPerTab: 1 });
-    store.navigationStarted(1);
+    store.navigationStarted(1, 'req');
     await expect(store.ask(1, PAGE)).resolves.toBeNull();
+  });
+
+  it("ignores a superseded request's error: the latest request stays in flight", async () => {
+    const { store } = setup();
+    store.navigationStarted(1, 'first');
+    store.navigationStarted(1, 'second'); // a double click aborts the first request
+    const ask = track(store.ask(1, PAGE));
+    store.requestFailed(1, 'first');
+    await flush();
+    expect(ask.done).toBe(false);
+    store.captured(1, PAGE, 'second rows');
+    await flush();
+    expect(ask).toEqual({ done: true, value: 'second rows' });
+  });
+
+  it("the latest request's error ends the wait: pending asks null, later asks at once", async () => {
+    const { store, clock } = setup();
+    store.captured(1, OTHER, 'previous page');
+    store.navigationStarted(1, 'only');
+    const pending = track(store.ask(1, PAGE));
+    store.requestFailed(1, 'only');
+    await flush();
+    expect(pending).toEqual({ done: true, value: null });
+    expect(clock.armed()).toBe(0);
+    // A later no-event navigation (a service-worker page) does not wait…
+    await expect(store.ask(1, PAGE)).resolves.toBeNull();
+    // …and the previous page's capture stays retired.
+    await expect(store.ask(1, OTHER)).resolves.toBeNull();
+    expect(clock.armed()).toBe(0);
+  });
+
+  it('an error after the response, or for an unknown tab, changes nothing', async () => {
+    const { store } = setup();
+    store.navigationStarted(1, 'r');
+    store.captured(1, PAGE, 'rows');
+    store.requestFailed(1, 'r');
+    await expect(store.ask(1, PAGE)).resolves.toBe('rows');
+    expect(() => {
+      store.requestFailed(9, 'r');
+    }).not.toThrow();
   });
 });

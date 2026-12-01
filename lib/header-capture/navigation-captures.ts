@@ -10,13 +10,14 @@
  * tab is in flight — the one case where its capture can still come.
  *
  * Per tab, one state:
- * - `loading` — a main-frame request started and its response has not been
- *   captured: the previous capture is dropped here, which is what tells a
- *   same-URL reload from its predecessor (URLs alone cannot; request timing
- *   is not comparable across processes — a document's time origin drifts
- *   from the wall clock). This relies on the request-start event reaching
- *   the background before the document that request creates can ask — it
- *   fires before the request is even sent.
+ * - `loading` — a main-frame request (named by its request id) started and
+ *   neither its response nor its error has arrived: the previous capture is
+ *   dropped here, which is what tells a same-URL reload from its predecessor
+ *   (URLs alone cannot; request timing is not comparable across processes —
+ *   a document's time origin drifts from the wall clock). Only this phase
+ *   waits, so every answer relies on the request-start event reaching the
+ *   background before the document that request creates can ask — it fires
+ *   before the request is even sent.
  * - `captured` — the latest response's key and capture (null = the response
  *   had nothing servable; it still answers its own document at once). An ask
  *   for another key answers null at once: with no request in flight, its
@@ -34,7 +35,7 @@ import { scheduleWithTimeout, type ScheduleTimer } from '../messaging/bounded-as
 
 /** One tab's latest main-frame state (see the module doc). */
 type TabCapture<T> =
-  | { readonly phase: 'loading' }
+  | { readonly phase: 'loading'; readonly requestId: string }
   | { readonly phase: 'captured'; readonly key: string | null; readonly capture: T | null };
 
 /** A pending ask: its document key and its one-shot settle. */
@@ -91,9 +92,27 @@ export class NavigationCaptures<T> {
    * request may be their own document's (a redirect hop, a reload).
    *
    * @param tabId The tab.
+   * @param requestId The request's id (kept across its redirect hops).
    */
-  navigationStarted(tabId: number): void {
-    this.#put(tabId, { phase: 'loading' });
+  navigationStarted(tabId: number, requestId: string): void {
+    this.#put(tabId, { phase: 'loading', requestId });
+  }
+
+  /**
+   * A main-frame request ended without a response (aborted, blocked, a
+   * network error). Only the tab's latest request counts: a superseded one's
+   * error (a double click aborts the first request after the second started)
+   * leaves the newer request in flight. The latest one's error ends the
+   * wait: no capture follows, so pending asks settle null and later ones
+   * answer at once.
+   *
+   * @param tabId The tab.
+   * @param requestId The failed request's id.
+   */
+  requestFailed(tabId: number, requestId: string): void {
+    const state = this.#tabs.get(tabId);
+    if (state?.phase !== 'loading' || state.requestId !== requestId) return;
+    this.#settleAll(tabId, { phase: 'captured', key: null, capture: null });
   }
 
   /**
@@ -105,12 +124,18 @@ export class NavigationCaptures<T> {
    * @param capture What to serve for it; null when nothing is servable.
    */
   captured(tabId: number, url: string, capture: T | null): void {
-    const key = documentKey(url);
-    this.#put(tabId, { phase: 'captured', key, capture });
+    this.#settleAll(tabId, { phase: 'captured', key: documentKey(url), capture });
+  }
+
+  /** Store the tab's answered state and settle its waiters (served on a key match). */
+  #settleAll(tabId: number, state: TabCapture<T> & { phase: 'captured' }): void {
+    this.#put(tabId, state);
     const waiters = this.#waiters.get(tabId);
     if (waiters === undefined) return;
     this.#waiters.delete(tabId);
-    for (const waiter of waiters) waiter.settle(waiter.key === key ? capture : null);
+    for (const waiter of waiters) {
+      waiter.settle(state.key !== null && waiter.key === state.key ? state.capture : null);
+    }
   }
 
   /**

@@ -122,8 +122,13 @@ export class CachedTabHeaders implements HeaderCaptureStore {
    * A main-frame request started in the tab: the previous page's capture
    * stops answering (see `NavigationCaptures.navigationStarted`).
    */
-  navigationStarted(tabId: number): void {
-    this.#captures.navigationStarted(tabId);
+  navigationStarted(tabId: number, requestId: string): void {
+    this.#captures.navigationStarted(tabId, requestId);
+  }
+
+  /** A main-frame request failed (see `NavigationCaptures.requestFailed`). */
+  requestFailed(tabId: number, requestId: string): void {
+    this.#captures.requestFailed(tabId, requestId);
   }
 
   /**
@@ -235,25 +240,69 @@ export function handleResponseStarted(event: ResponseStartedEvent, deps: HeaderC
   }
 }
 
+/** A main-frame request event, narrowed to the two facts the capture reads. */
+export interface MainFrameRequestEvent {
+  /** The tab the request loads into; -1 and junk ids mean none. */
+  readonly tabId: number;
+  /** The request's id (kept across its redirect hops). */
+  readonly requestId: string;
+}
+
+/**
+ * Run one request event's capture effect for a real tab, guarded: a junk
+ * tab or id is no event, and a failing effect is logged, never thrown into
+ * the listener.
+ *
+ * @param event The request details.
+ * @param what The effect's name, for the log.
+ * @param effect The capture call.
+ */
+function onTabRequest(
+  event: MainFrameRequestEvent,
+  what: string,
+  effect: (tabId: number, requestId: string) => void
+): void {
+  const tabId = numericTabId(event.tabId);
+  if (tabId === null || typeof event.requestId !== 'string') return;
+  try {
+    effect(tabId, event.requestId);
+  } catch (cause) {
+    log.error(`Header ${what} failed`, { cause, tabId });
+  }
+}
+
 /**
  * One main-frame request start (each redirect hop included) — the unit the
  * `onBeforeRequest` listener runs: the tab's previous capture stops
  * answering, so a same-URL reload's early ask waits for its own response.
  *
- * @param event The request details, narrowed to the tab.
+ * @param event The request details.
  * @param capture The header cache.
  */
 export function handleRequestStarted(
-  event: { readonly tabId: number },
+  event: MainFrameRequestEvent,
   capture: Pick<CachedTabHeaders, 'navigationStarted'>
 ): void {
-  const tabId = numericTabId(event.tabId);
-  if (tabId === null) return;
-  try {
-    capture.navigationStarted(tabId);
-  } catch (cause) {
-    log.error('Header navigation start failed', { cause, tabId });
-  }
+  onTabRequest(event, 'navigation start', (tabId, requestId) => {
+    capture.navigationStarted(tabId, requestId);
+  });
+}
+
+/**
+ * One main-frame request error (aborted, blocked, network failure) — the
+ * unit the `onErrorOccurred` listener runs: the tab's latest request ending
+ * without a response ends the wait for its capture.
+ *
+ * @param event The request details.
+ * @param capture The header cache.
+ */
+export function handleRequestFailed(
+  event: MainFrameRequestEvent,
+  capture: Pick<CachedTabHeaders, 'requestFailed'>
+): void {
+  onTabRequest(event, 'request failure', (tabId, requestId) => {
+    capture.requestFailed(tabId, requestId);
+  });
 }
 
 /**
@@ -294,8 +343,8 @@ export async function answerHeaderAsk(
  * are guarded there), the badge runtime is notified on every main-frame
  * response so navigation can clear a stale badge before the page even finishes
  * loading, the simulated-device session drops its tab rule on the same
- * signal, a request start retires the tab's capture (see
- * `handleRequestStarted`), and closed tabs drop both their rows (pending
+ * signal, a request start retires the tab's capture and its error ends the
+ * wait for it (see `handleRequestStarted`/`handleRequestFailed`), and closed tabs drop both their rows (pending
  * asks answer null) and badge state.
  *
  * @param badge Badge runtime whose per-tab badge a main-frame response clears.
@@ -309,6 +358,13 @@ export function initHeaderCapture(badge: BadgeRuntime, sim: SimMainFrameHook): v
       handleRequestStarted(details, capture);
       // Observe only: the request proceeds untouched.
       return undefined;
+    },
+    { urls: [...URL_PATTERNS], types: ['main_frame'] }
+  );
+
+  browser.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      handleRequestFailed(details, capture);
     },
     { urls: [...URL_PATTERNS], types: ['main_frame'] }
   );

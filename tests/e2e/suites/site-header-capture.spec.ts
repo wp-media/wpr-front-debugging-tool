@@ -22,6 +22,7 @@
 
 import type { Page } from '@playwright/test';
 
+import { PAGE_HEADERS_WAIT_MS } from '../../../lib/messaging/page-headers';
 import { expect, openFixturePage, test, type ExtensionDriver } from '../helpers/extension';
 import { openSitePage, SITE_URL } from '../helpers/site';
 import {
@@ -33,11 +34,12 @@ import {
 } from '../helpers/exclusion-overlay';
 
 /**
- * The background holds an ask only while a request of the tab is in flight
- * (1 s at most); an answer under this mark came without that wait (measured
- * 11–17 ms from DOMContentLoaded on these pages).
+ * An answer this soon after DOMContentLoaded skipped the in-flight wait: the
+ * content script asks at DOMContentLoaded and a held ask answers no earlier
+ * than the wait later, so the old path can never measure under it, whatever
+ * the machine's load (measured 11–17 ms on these pages when idle).
  */
-const PROMPT_ANSWER_MS = 600;
+const PROMPT_ANSWER_MS = PAGE_HEADERS_WAIT_MS;
 
 /** A tab's served rows and how long after its DOMContentLoaded they were answered. */
 interface TimedRows {
@@ -46,8 +48,10 @@ interface TimedRows {
 }
 
 /**
- * Pull the tab's served rows once the page has loaded, timed from its
- * DOMContentLoaded (when the content script asks for them).
+ * Pull the tab's served rows as soon as the page reaches DOMContentLoaded
+ * (when the content script asks for them; the pull joins that same ask),
+ * timed on the page's own clock from DOMContentLoaded to after the reply —
+ * the round trips only lengthen it, so a short span is proof.
  *
  * @param extension The driver.
  * @param page The tab's page.
@@ -58,15 +62,15 @@ async function timedRows(
   page: Page,
   tabId: number
 ): Promise<TimedRows> {
-  await page.waitForLoadState('load');
-  const dclAt = await page.evaluate(() => {
-    const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
-    return performance.timeOrigin + (entry?.domContentLoadedEventStart ?? 0);
-  });
+  await page.waitForLoadState('domcontentloaded');
   const fdt = await extension.sendToTab<{
     pageHeaders: { name: string; value?: string }[] | null;
   } | null>(tabId, 'getFdtData');
-  return { rows: fdt?.pageHeaders ?? null, afterDclMs: Date.now() - dclAt };
+  const afterDclMs = await page.evaluate(() => {
+    const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    return performance.now() - (entry?.domContentLoadedEventStart ?? 0);
+  });
+  return { rows: fdt?.pageHeaders ?? null, afterDclMs };
 }
 
 /** A row's value by (case-insensitive) name. */
@@ -254,7 +258,7 @@ test.describe('site header capture', () => {
     await site.page.mouse.down();
     await site.page.waitForTimeout(1_500);
     await site.page.mouse.up();
-    await site.page.waitForURL(`${SITE_URL}/sample-page/`);
+    await site.page.waitForURL(`${SITE_URL}/sample-page/`, { waitUntil: 'domcontentloaded' });
     expect(
       await site.page.evaluate(
         () =>
@@ -289,7 +293,7 @@ test.describe('site header capture', () => {
       'no-store'
     );
     for (const leaf of ['synthetic.html', 'passthrough.html']) {
-      await host.page.goto(new URL(leaf, host.page.url()).href, { waitUntil: 'load' });
+      await host.page.goto(new URL(leaf, host.page.url()).href, { waitUntil: 'domcontentloaded' });
       const served = await timedRows(extension, host.page, host.tabId);
       expect(served.rows, `${leaf}: no rows (none were captured for it)`).toBeNull();
       expect(served.afterDclMs, `${leaf}: answered at once`).toBeLessThan(PROMPT_ANSWER_MS);

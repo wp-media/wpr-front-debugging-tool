@@ -13,6 +13,7 @@ import {
   CachedTabHeaders,
   HEADER_CACHE_CAPACITY,
   answerHeaderAsk,
+  handleRequestFailed,
   handleRequestStarted,
   handleResponseStarted,
   type HeaderCaptureDeps,
@@ -325,21 +326,57 @@ describe('handleRequestStarted (the request-start listener body)', () => {
   it('retires the tab capture: a same-URL reload never reads the previous load', async () => {
     const cache = new CachedTabHeaders(IMMEDIATE);
     cache.store(6, PAGE, NORMAL_ROWS);
-    handleRequestStarted({ tabId: 6 }, cache);
+    handleRequestStarted({ tabId: 6, requestId: 'r' }, cache);
     expect(await served(cache, 6)).toBeNull();
   });
 
   it('ignores junk tab references, and a broken cache never throws out', () => {
     const calls: number[] = [];
     for (const tabId of [-1, 1.5, Number.NaN]) {
-      handleRequestStarted({ tabId }, { navigationStarted: (id) => calls.push(id) });
+      handleRequestStarted(
+        { tabId, requestId: 'r' },
+        { navigationStarted: (id) => calls.push(id) }
+      );
+      handleRequestFailed({ tabId, requestId: 'r' }, { requestFailed: (id) => calls.push(id) });
     }
     expect(calls).toEqual([]);
     expect(() => {
       handleRequestStarted(
-        { tabId: 2 },
+        { tabId: 2, requestId: 'r' },
         {
           navigationStarted: () => {
+            throw new TypeError('cache broke');
+          }
+        }
+      );
+    }).not.toThrow();
+  });
+});
+
+describe('handleRequestFailed (the request-error listener body)', () => {
+  it("the latest request's error ends the wait; a superseded one's is ignored", async () => {
+    const cache = new CachedTabHeaders();
+    handleRequestStarted({ tabId: 3, requestId: 'first' }, cache);
+    handleRequestStarted({ tabId: 3, requestId: 'second' }, cache);
+    const asked = cache.ask(3, PAGE);
+    handleRequestFailed({ tabId: 3, requestId: 'first' }, cache);
+    handleRequestFailed({ tabId: 3, requestId: 'second' }, cache);
+    // Settled by the latest error, not by the (1 s) bound.
+    await expect(asked).resolves.toBeNull();
+  });
+
+  it('ignores a junk request id, and a broken cache never throws out', () => {
+    const calls: number[] = [];
+    handleRequestFailed(
+      { tabId: 3, requestId: 7 as never },
+      { requestFailed: (id) => calls.push(id) }
+    );
+    expect(calls).toEqual([]);
+    expect(() => {
+      handleRequestFailed(
+        { tabId: 3, requestId: 'r' },
+        {
+          requestFailed: () => {
             throw new TypeError('cache broke');
           }
         }
