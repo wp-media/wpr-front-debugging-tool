@@ -51,10 +51,10 @@ Rebuilds the Firefox add-on from the source zip (or a clean checkout). Needs Nod
 ```bash
 corepack enable                  # installs the packageManager pnpm (or: npm install -g pnpm@12.9.1)
 pnpm install --frozen-lockfile   # exact lockfile versions
-pnpm zip:firefox                 # or pnpm build:firefox for the folder only
+pnpm build:firefox               # the add-on → .output/firefox-mv2
 ```
 
-Output: `.output/firefox-mv2` (the add-on), zipped as `.output/wpr-front-debugging-tool-<version>-firefox.zip`.
+Compare `.output/firefox-mv2` with the submitted add-on. Optional: `pnpm zip:firefox` also zips it (`.output/wpr-front-debugging-tool-<version>-firefox.zip`) and the sources; it needs git installed and, inside a git checkout, a clean one (it refuses untracked non-ignored files).
 
 ## Architecture
 
