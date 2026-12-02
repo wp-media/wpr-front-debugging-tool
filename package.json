@@ -65,10 +65,10 @@
     "@tanstack/solid-virtual": "^3.13.58",
     "@webext-core/messaging": "^4.0.2",
     "clsx": "^2.1.1",
-    "lucide-solid": "^1.84.0",
+    "lucide-solid": "^1.85.0",
     "shiki": "^4.6.0",
     "solid-js": "^1.9.20",
-    "tailwind-merge": "^3.7.1",
+    "tailwind-merge": "^3.7.2",
     "wp-rocket-scripts": "1.2.2"
   },
   "devDependencies": {
@@ -85,7 +85,7 @@
     "axe-core": "^4.14.1",
     "eslint": "^10.16.0",
     "eslint-plugin-solid": "^0.18.1",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "happy-dom": "^20.14.6",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.3",
