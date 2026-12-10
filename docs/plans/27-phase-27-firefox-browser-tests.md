@@ -36,7 +36,9 @@ Each fact was observed by a probe (session scratch; the recipes that matter are 
 ## P27.0 — Owner gate (answered 2026-12-10)
 
 - [x] Client: WebdriverIO. System access: this tier only, loopback. Libraries: apt `libgtk-3-0t64`.
-- [x] Versions: the pinned current release by default; `FF_E2E_VERSION=150.0` (the floor) is pinned too. Any other version needs `FF_E2E_SHA256=<hex>` (weaker: the user vouches for the hash). Recommended, accepted with the rest.
+- [x] Versions (owner-confirmed 2026-12-10): 162.0 pinned by default; `FF_E2E_VERSION=150.0` (the floor) pinned too. Any other version needs `FF_E2E_SHA256=<hex>` (weaker: the user vouches for the hash).
+- [x] `engines.node` raised to `>=24.22.1`, WebdriverIO's floor on major 24 (owner-confirmed 2026-12-10; `.nvmrc` and CI stay on 24).
+- [x] No screen-capture check in the smoke suite: the build has no `activeTab` yet; the toolbar spec checks the command palette, and the capture check lands with P26E.1 (owner-confirmed 2026-12-10).
 
 ## Design
 
