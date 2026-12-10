@@ -23,11 +23,12 @@
  * it already shows the pushed capture — the in-flight answer may come from
  * the replaced document, so a dropped signal would strand the old page.
  *
- * Push buffering: both push channels stream from one-shot page events, so a
- * delivery may land while no data is loaded (boot fetch in the air, an error
- * window) — those payloads are held per channel (last one wins; each push
- * carries the channel's full state) and drain onto the store the first time
- * a flight settles to a loaded state, in both arms of a refresh too.
+ * Push buffering: both data pushes name their page capture and stream from
+ * one-shot page events, so a delivery may land while no data is loaded, for
+ * a capture not shown yet, or during a refresh whose answer predates it —
+ * those are held per channel (last one wins; each carries the channel's full
+ * state) and merged, monotonically, onto the first settled data of their own
+ * capture ({@link drainPushes}); a push never lands on another page's data.
  */
 import { createContext, createSignal, useContext, type Accessor } from 'solid-js';
 import { parseFdtDataExplained } from '../../../lib/messaging/validate';
@@ -35,8 +36,21 @@ import { isNoReceiverError } from '../../../lib/messaging/no-receiver';
 import { isRelayUnavailableError } from '../../../lib/messaging/tab-relay-client';
 import { numericTabId } from '../../../lib/messaging/sender';
 import { createLogger } from '../../../lib/logger';
-import type { FdtData, PanelSearchAction } from '../../../lib/wp-rocket/types';
+import type { PanelSearchAction } from '../../../lib/wp-rocket/types';
 import { PANEL_SEARCH_ACTIONS } from '../../../lib/wp-rocket/types';
+import type {
+  AllScriptsLoadedPush,
+  UndefinedReferencesPush
+} from '../../../lib/messaging/capture-pushes';
+import {
+  NO_PENDING_PUSHES,
+  belongsTo,
+  drainPushes,
+  holdPush,
+  mergePush,
+  type CapturePush,
+  type PendingPushes
+} from './capture-patches';
 import type { PanelReceivers } from './edges';
 import type { HardReloadBudget } from './hard-reload-budget';
 import { transitionDataState, type DataState, type FetchOutcome } from './fdt-state-machine';
@@ -256,63 +270,46 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
   };
 
   /**
-   * The latest push each channel delivered while nothing was loaded (idle /
-   * fetching / error): held last-wins and drained onto the store at the next
-   * loaded settle. Both push channels carry the channel's full state, so the
-   * latest delivery is always the correct one to apply.
+   * Pushes not yet merged onto their capture's data: those that landed while
+   * no data was loaded, or for a capture other than the one shown (a page
+   * whose answer is still in flight), or during a refresh (re-merged onto its
+   * answer, which may predate them). Latest per channel.
    */
-  interface BufferedPatches {
-    /** Latest `allScriptsLoaded` push (absent = none arrived since the last drain). */
-    allScriptsLoaded?: boolean;
-    /** Latest `undefinedReferencesUpdated` word list (absent = none arrived). */
-    undefinedReferences?: string[];
-  }
-  let bufferedPatches: BufferedPatches = {};
+  let pendingPushes: PendingPushes = NO_PENDING_PUSHES;
 
   /**
-   * One validated push delivery: patch it into a loaded state now, or hold
-   * it in the per-channel buffer. Pushes stream from one-shot page events
+   * One validated push delivery. Pushes stream from one-shot page events
    * (`allScriptsLoaded` from the page's load event, the word list from its
-   * error batches), so delivery order vs. the request flight's reply is not
-   * guaranteed — a push landing before or during the fetch that carries the
-   * same field itself would otherwise be lost for that page load.
+   * error batches), so their order vs. a request's answer is not guaranteed:
+   * merged now onto the shown data when it is the push's capture, and held
+   * for the next settle unless the data is settled (`ready`) on that capture.
+   * Merging is monotonic ({@link mergePush}), so applying twice or late never
+   * moves the data backwards.
    *
-   * @param loadingPatch The field patch to apply onto a loaded state.
-   * @param buffered The channel's payload as it goes to the buffer.
+   * @param push The push.
    */
-  const absorbPush = (
-    loadingPatch: (data: FdtData) => FdtData,
-    buffered: BufferedPatches
-  ): void => {
+  const absorbPush = (push: CapturePush): void => {
     const current = state();
-    if (current.status === 'ready' || current.status === 'refreshing') {
-      setState({ ...current, data: loadingPatch(current.data) });
-      return;
+    const loaded = current.status === 'ready' || current.status === 'refreshing';
+    const ownCapture = loaded && belongsTo(current.data, push.snapshotId);
+    if (ownCapture) {
+      const data = mergePush(current.data, push);
+      if (data !== current.data) setState({ ...current, data });
     }
-    bufferedPatches = { ...bufferedPatches, ...buffered };
+    if (!(ownCapture && current.status === 'ready')) pendingPushes = holdPush(pendingPushes, push);
   };
 
   /**
-   * Drain the push buffer onto whatever loaded state a settle just landed
-   * (the boot fetch or a refresh's own settle — both arms drain). Route
-   * through the same loaded-state check as live arrivals, so a payload can
-   * only ever land on `ready`/`refreshing` data: a settle that errored keeps
-   * the buffer armed for the next loaded settle. The buffer resets as the
-   * drain applies, so a drained payload is not re-applied at a later settle.
+   * Merge the held pushes that belong to the data a settle just landed (both
+   * the first load and every refresh); pushes for another capture stay held.
+   * A settle that errored keeps them all for the next loaded settle.
    */
   const drainBufferedPatches = (): void => {
     const current = state();
     if (current.status !== 'ready' && current.status !== 'refreshing') return;
-    const pending = bufferedPatches;
-    bufferedPatches = {};
-    let data = current.data;
-    if (pending.allScriptsLoaded !== undefined) {
-      data = { ...data, allScriptsLoaded: pending.allScriptsLoaded };
-    }
-    if (pending.undefinedReferences !== undefined) {
-      data = { ...data, undefinedReferencesOnPage: pending.undefinedReferences };
-    }
-    if (data !== current.data) setState({ ...current, data });
+    const drained = drainPushes(pendingPushes, current.data);
+    pendingPushes = drained.pending;
+    if (drained.data !== current.data) setState({ ...current, data: drained.data });
   };
 
   /**
@@ -525,15 +522,13 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
           return;
       }
     },
-    onAllScriptsLoaded(loaded: boolean, senderTabId: number | null): void {
+    onAllScriptsLoaded(push: AllScriptsLoadedPush, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
-      absorbPush((data) => ({ ...data, allScriptsLoaded: loaded }), { allScriptsLoaded: loaded });
+      absorbPush({ channel: 'allScriptsLoaded', ...push });
     },
-    onUndefinedReferences(words: string[], senderTabId: number | null): void {
+    onUndefinedReferences(push: UndefinedReferencesPush, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
-      absorbPush((data) => ({ ...data, undefinedReferencesOnPage: words }), {
-        undefinedReferences: words
-      });
+      absorbPush({ channel: 'undefinedReferences', ...push });
     },
     onPanelReload(snapshotId: string, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
@@ -565,7 +560,7 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
       stopReceivers = null;
       // A stopped store holds no pending pushes or owed follow-ups: its next
       // lifecycle acts only on what its own windows deliver.
-      bufferedPatches = {};
+      pendingPushes = NO_PENDING_PUSHES;
       owed = NO_FOLLOW_UP;
       // Flights from before the stop never write into this store again.
       generation += 1;

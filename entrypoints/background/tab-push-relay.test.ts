@@ -130,12 +130,26 @@ describe('forwarding', () => {
     const w = relayWorld();
     const port = w.panel(4);
     w.push('notifyPanelReload', page(4), NOTICE);
-    w.push('allScriptsLoaded', page(4), true);
-    w.push('undefinedReferencesUpdated', page(4), ['jQuery']);
+    w.push('allScriptsLoaded', page(4), {
+      snapshotId: '0123456789abcdef0123456789abcdef',
+      loaded: true
+    });
+    w.push('undefinedReferencesUpdated', page(4), {
+      snapshotId: '0123456789abcdef0123456789abcdef',
+      words: ['jQuery']
+    });
     expect(port.posted).toEqual([
       { tabId: 4, push: 'notifyPanelReload', data: NOTICE },
-      { tabId: 4, push: 'allScriptsLoaded', data: true },
-      { tabId: 4, push: 'undefinedReferencesUpdated', data: ['jQuery'] }
+      {
+        tabId: 4,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 4,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+      }
     ]);
   });
 
@@ -309,12 +323,30 @@ describe('registerTabPushRelay — production wiring', () => {
       ([, handler]) => handler as (message: { sender: unknown; data: unknown }) => unknown
     );
     expect(handlers[0]?.({ sender: page(4), data: NOTICE })).toBe(true);
-    expect(handlers[1]?.({ sender: page(4), data: true })).toBe(true);
-    expect(handlers[2]?.({ sender: page(4), data: ['w'] })).toBe(true);
+    expect(
+      handlers[1]?.({
+        sender: page(4),
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      })
+    ).toBe(true);
+    expect(
+      handlers[2]?.({
+        sender: page(4),
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['w'] }
+      })
+    ).toBe(true);
     expect(port.posted).toEqual([
       { tabId: 4, push: 'notifyPanelReload', data: NOTICE },
-      { tabId: 4, push: 'allScriptsLoaded', data: true },
-      { tabId: 4, push: 'undefinedReferencesUpdated', data: ['w'] }
+      {
+        tabId: 4,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 4,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['w'] }
+      }
     ]);
     port.closeFromFarSide();
     for (const remove of removers) expect(remove).toHaveBeenCalledOnce();

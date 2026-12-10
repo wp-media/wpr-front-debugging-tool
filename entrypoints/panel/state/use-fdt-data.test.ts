@@ -58,11 +58,19 @@ function fakeWorld(initial: { request: Promise<unknown>; inspectedTabId?: number
     deliverPanelSearch(action: PanelSearchAction): void {
       receivers?.onPanelSearch(action);
     },
-    deliverAllScriptsLoaded(loaded: boolean, senderTabId: number | null = 42): void {
-      receivers?.onAllScriptsLoaded(loaded, senderTabId);
+    deliverAllScriptsLoaded(
+      loaded: boolean,
+      senderTabId: number | null = 42,
+      snapshotId = PUSHED_SNAPSHOT
+    ): void {
+      receivers?.onAllScriptsLoaded({ snapshotId, loaded }, senderTabId);
     },
-    deliverUndefinedReferences(words: string[], senderTabId: number | null = 42): void {
-      receivers?.onUndefinedReferences(words, senderTabId);
+    deliverUndefinedReferences(
+      words: string[],
+      senderTabId: number | null = 42,
+      snapshotId = PUSHED_SNAPSHOT
+    ): void {
+      receivers?.onUndefinedReferences({ snapshotId, words }, senderTabId);
     },
     deliverPanelReload(senderTabId: number | null = 42, snapshotId = PUSHED_SNAPSHOT): void {
       receivers?.onPanelReload(snapshotId, senderTabId);
@@ -659,24 +667,30 @@ describe('unloaded-window push buffer', () => {
     expect(data.allScriptsLoaded).toBe(true);
   });
 
-  it('drains only once per settle — an acknowledged push is never re-applied', async () => {
-    const world = fakeWorld({ request: Promise.resolve(makeFdtData({ allScriptsLoaded: false })) });
+  it('drains only once per settle — a drained push never lands on a later page', async () => {
+    const PAGE_ONE = '11111111111111111111111111111111';
+    const PAGE_TWO = '22222222222222222222222222222222';
+    const world = fakeWorld({
+      request: Promise.resolve(makeFdtData({ scriptSnapshotId: PAGE_ONE, allScriptsLoaded: false }))
+    });
     const store = makeStore(world);
     store.start();
-    world.deliverAllScriptsLoaded(true, 42);
+    world.deliverAllScriptsLoaded(true, 42, PAGE_ONE);
     await drained();
-    // Drained: the buffered value is on the store, then a live push moves it.
+    // Drained onto its own page's data.
     expect(loadedData(store.state()).allScriptsLoaded).toBe(true);
-    world.deliverAllScriptsLoaded(false, 42);
-    expect(loadedData(store.state()).allScriptsLoaded).toBe(false);
 
-    // A later settle (the soft refresh) must not resurrect the drained
-    // value: the buffer was emptied at the first drain, so only the flight's
-    // own payload applies.
-    world.pending = Promise.resolve(makeFdtData({ allScriptsLoaded: true }));
-    world.deliverPanelReload(42);
+    // The next page's answer must not inherit it: the buffer was emptied at
+    // the first drain, so only the flight's own payload applies.
+    world.pending = Promise.resolve(
+      makeFdtData({ scriptSnapshotId: PAGE_TWO, allScriptsLoaded: false })
+    );
+    world.deliverPanelReload(42, PAGE_TWO);
     await drained();
-    expect(loadedData(store.state()).allScriptsLoaded).toBe(true);
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_TWO,
+      allScriptsLoaded: false
+    });
   });
 
   it('holds the buffer for a loaded state when a settle errors instead', async () => {
@@ -1094,6 +1108,60 @@ describe('page changes (navigation signal + capture push)', () => {
     await vi.advanceTimersByTimeAsync(100);
     await drained();
     expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('a push landing during a refresh survives an answer built before it', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    // The page's scripts finish while the answer is in transit...
+    world.deliverAllScriptsLoaded(true, 42, PAGE_A);
+    world.deliverUndefinedReferences(['jQuery', 'wp'], 42, PAGE_A);
+    // ...and the answer, built just before, still says otherwise.
+    flight.release(
+      makeFdtData({
+        scriptSnapshotId: PAGE_A,
+        allScriptsLoaded: false,
+        undefinedReferencesOnPage: ['jQuery']
+      })
+    );
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      allScriptsLoaded: true,
+      undefinedReferencesOnPage: ['jQuery', 'wp']
+    });
+  });
+
+  it('a push for the next page never patches the page still shown; it lands with its page', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    world.deliverNavigated('https://site.test/next');
+    world.deliverUndefinedReferences(['fromB'], 42, PAGE_B);
+    expect(loadedData(store.state()).undefinedReferencesOnPage).toEqual(
+      pageA.undefinedReferencesOnPage
+    );
+    flight.release(makeFdtData({ scriptSnapshotId: PAGE_B, undefinedReferencesOnPage: [] }));
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_B,
+      undefinedReferencesOnPage: ['fromB']
+    });
+  });
+
+  it('a push for the page still shown never lands on the next page’s answer', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    world.deliverNavigated('https://site.test/next');
+    world.deliverUndefinedReferences(['fromA'], 42, PAGE_A);
+    flight.release(makeFdtData({ scriptSnapshotId: PAGE_B, undefinedReferencesOnPage: [] }));
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_B,
+      undefinedReferencesOnPage: []
+    });
   });
 
   it('a navigation recovers an error state', async () => {

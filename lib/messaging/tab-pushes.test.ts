@@ -13,6 +13,12 @@ import {
 /** The capture push's payload (a generated snapshot id). */
 const NOTICE = { snapshotId: '0123456789abcdef0123456789abcdef' };
 
+/** An `allScriptsLoaded` payload for the same capture. */
+const loadedPush = (loaded: boolean) => ({ snapshotId: NOTICE.snapshotId, loaded });
+
+/** An `undefinedReferencesUpdated` payload for the same capture. */
+const wordsPush = (words: string[]) => ({ snapshotId: NOTICE.snapshotId, words });
+
 /** Compile-time: each relayed push's payload is the protocol row's own payload type. */
 type RowPayload<K extends keyof ProtocolMap> = Parameters<ProtocolMap[K]>[0];
 const payloadsMatchProtocol: {
@@ -58,20 +64,20 @@ describe('tabPushEnvelope — the background side', () => {
       push: 'notifyPanelReload',
       data: NOTICE
     });
-    expect(tabPushEnvelope('allScriptsLoaded', 4, true)).toEqual({
+    expect(tabPushEnvelope('allScriptsLoaded', 4, loadedPush(true))).toEqual({
       tabId: 4,
       push: 'allScriptsLoaded',
-      data: true
+      data: loadedPush(true)
     });
-    expect(tabPushEnvelope('allScriptsLoaded', 4, false)).toEqual({
+    expect(tabPushEnvelope('allScriptsLoaded', 4, loadedPush(false))).toEqual({
       tabId: 4,
       push: 'allScriptsLoaded',
-      data: false
+      data: loadedPush(false)
     });
-    expect(tabPushEnvelope('undefinedReferencesUpdated', 4, ['jQuery', 'wp'])).toEqual({
+    expect(tabPushEnvelope('undefinedReferencesUpdated', 4, wordsPush(['jQuery', 'wp']))).toEqual({
       tabId: 4,
       push: 'undefinedReferencesUpdated',
-      data: ['jQuery', 'wp']
+      data: wordsPush(['jQuery', 'wp'])
     });
   });
 
@@ -79,16 +85,35 @@ describe('tabPushEnvelope — the background side', () => {
     expect(tabPushEnvelope('notifyPanelReload', 4, true)).toBeNull();
     expect(tabPushEnvelope('notifyPanelReload', 4, undefined)).toBeNull();
     expect(tabPushEnvelope('notifyPanelReload', 4, { snapshotId: 'not-an-id' })).toBeNull();
-    for (const data of ['true', 1, null, undefined]) {
-      expect(tabPushEnvelope('allScriptsLoaded', 4, data), String(data)).toBeNull();
-    }
     for (const data of [
+      'true',
+      1,
+      null,
+      undefined,
+      true, // the payload-less (pre-capture-id) shape
+      { snapshotId: NOTICE.snapshotId, loaded: 'yes' },
+      { snapshotId: 'not-an-id', loaded: true },
+      { ...loadedPush(true), extra: 1 }
+    ]) {
+      expect(tabPushEnvelope('allScriptsLoaded', 4, data), JSON.stringify(data)).toBeNull();
+    }
+    for (const words of [
       null,
       'jQuery',
       [1],
       [''],
       ['x'.repeat(201)],
       Array.from({ length: 51 }, () => 'w')
+    ]) {
+      expect(
+        tabPushEnvelope('undefinedReferencesUpdated', 4, wordsPush(words as string[])),
+        JSON.stringify(words)
+      ).toBeNull();
+    }
+    for (const data of [
+      ['jQuery'], // the payload-less (pre-capture-id) shape
+      { snapshotId: 'not-an-id', words: ['w'] },
+      { ...wordsPush(['w']), extra: 1 }
     ]) {
       expect(
         tabPushEnvelope('undefinedReferencesUpdated', 4, data),
@@ -99,9 +124,15 @@ describe('tabPushEnvelope — the background side', () => {
 
   it('rebuilds the word list (no extra array state rides along)', () => {
     const words = Object.assign(['a'], { extra: 1 });
-    const envelope = tabPushEnvelope('undefinedReferencesUpdated', 4, words);
-    expect(envelope).toEqual({ tabId: 4, push: 'undefinedReferencesUpdated', data: ['a'] });
-    expect(envelope !== null && 'data' in envelope ? envelope.data : null).not.toBe(words);
+    const envelope = tabPushEnvelope('undefinedReferencesUpdated', 4, wordsPush(words));
+    expect(envelope).toEqual({
+      tabId: 4,
+      push: 'undefinedReferencesUpdated',
+      data: wordsPush(['a'])
+    });
+    expect(envelope?.push === 'undefinedReferencesUpdated' ? envelope.data.words : null).not.toBe(
+      words
+    );
   });
 });
 
@@ -109,8 +140,8 @@ describe('parseTabPushEnvelope — the panel side', () => {
   it('round-trips every envelope the background builds', () => {
     for (const envelope of [
       tabPushEnvelope('notifyPanelReload', 0, NOTICE),
-      tabPushEnvelope('allScriptsLoaded', 7, true),
-      tabPushEnvelope('undefinedReferencesUpdated', 7, ['x'])
+      tabPushEnvelope('allScriptsLoaded', 7, loadedPush(true)),
+      tabPushEnvelope('undefinedReferencesUpdated', 7, wordsPush(['x']))
     ]) {
       expect(parseTabPushEnvelope(structuredClone(envelope))).toEqual(envelope);
     }
@@ -132,6 +163,7 @@ describe('parseTabPushEnvelope — the panel side', () => {
       { tabId: 1, push: 'notifyPanelReload' },
       { tabId: 1, push: 'allScriptsLoaded' },
       { tabId: 1, push: 'allScriptsLoaded', data: 'yes' },
+      { tabId: 1, push: 'allScriptsLoaded', data: true },
       { tabId: 1, push: 'undefinedReferencesUpdated', data: [42] }
     ]) {
       expect(parseTabPushEnvelope(input), JSON.stringify(input)).toBeNull();

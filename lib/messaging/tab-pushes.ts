@@ -13,8 +13,14 @@
  */
 import { hasOnlyKeys, isRecord, ownValue } from '../../utils/is-record';
 import { numericTabId } from './sender';
-import { parsePanelReloadNotice, type PanelReloadNotice } from './panel-reload';
-import { parseErrorWords } from './validate';
+import {
+  parseAllScriptsLoadedPush,
+  parsePanelReloadNotice,
+  parseUndefinedReferencesPush,
+  type AllScriptsLoadedPush,
+  type PanelReloadNotice,
+  type UndefinedReferencesPush
+} from './capture-pushes';
 
 /** The port name a panel subscribes with (the background ignores any other). */
 export const TAB_PUSH_PORT_NAME = 'tab-pushes';
@@ -36,8 +42,8 @@ export interface TabPushPort {
 /** The payload each relayed push carries. */
 export interface TabPushPayloads {
   notifyPanelReload: PanelReloadNotice;
-  allScriptsLoaded: boolean;
-  undefinedReferencesUpdated: string[];
+  allScriptsLoaded: AllScriptsLoadedPush;
+  undefinedReferencesUpdated: UndefinedReferencesPush;
 }
 
 /** One relayed push's name. */
@@ -65,11 +71,13 @@ const ENVELOPE_BUILDERS: EnvelopeBuilders = {
     const notice = parsePanelReloadNotice(data);
     return notice === null ? null : { tabId, push: 'notifyPanelReload', data: notice };
   },
-  allScriptsLoaded: (tabId, data) =>
-    typeof data === 'boolean' ? { tabId, push: 'allScriptsLoaded', data } : null,
+  allScriptsLoaded: (tabId, data) => {
+    const push = parseAllScriptsLoadedPush(data);
+    return push === null ? null : { tabId, push: 'allScriptsLoaded', data: push };
+  },
   undefinedReferencesUpdated: (tabId, data) => {
-    const words = parseErrorWords(data);
-    return words === null ? null : { tabId, push: 'undefinedReferencesUpdated', data: words };
+    const push = parseUndefinedReferencesPush(data);
+    return push === null ? null : { tabId, push: 'undefinedReferencesUpdated', data: push };
   }
 };
 

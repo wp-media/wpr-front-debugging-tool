@@ -64,12 +64,28 @@ describe('subscribeTabPushes — subscription', () => {
   it('hands every valid envelope to the receiver, rebuilt by the contract', () => {
     const { port, onPush } = subscribed();
     port.deliver({ tabId: 7, push: 'notifyPanelReload', data: NOTICE });
-    port.deliver({ tabId: 7, push: 'allScriptsLoaded', data: true });
-    port.deliver({ tabId: 7, push: 'undefinedReferencesUpdated', data: ['jQuery'] });
+    port.deliver({
+      tabId: 7,
+      push: 'allScriptsLoaded',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+    });
+    port.deliver({
+      tabId: 7,
+      push: 'undefinedReferencesUpdated',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+    });
     expect(onPush.mock.calls.map(([envelope]) => envelope)).toEqual([
       { tabId: 7, push: 'notifyPanelReload', data: NOTICE },
-      { tabId: 7, push: 'allScriptsLoaded', data: true },
-      { tabId: 7, push: 'undefinedReferencesUpdated', data: ['jQuery'] }
+      {
+        tabId: 7,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 7,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+      }
     ]);
   });
 

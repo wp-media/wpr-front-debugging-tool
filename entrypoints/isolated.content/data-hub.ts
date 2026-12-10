@@ -717,10 +717,13 @@ export function setupDataHub(ctx: ContentScriptContext): void {
   };
   pageDataReaders.set(ctx, readPageData);
 
-  // Both pushes are sender-tab-checked on the devtools side; from here they
-  // are fire-and-forget with logged, expected-failure catches.
+  // Both pushes name this capture and are sender-tab-checked on the devtools
+  // side; from here they are fire-and-forget with logged, expected-failure catches.
   const pushUndefinedReferences = (): void => {
-    sendMessage('undefinedReferencesUpdated', undefinedReferences).catch((error: unknown) => {
+    sendMessage('undefinedReferencesUpdated', {
+      snapshotId: scriptSnapshotId,
+      words: undefinedReferences
+    }).catch((error: unknown) => {
       if (ctx.isInvalid) return;
       log.debug(
         'Undefined-references push skipped',
@@ -731,7 +734,10 @@ export function setupDataHub(ctx: ContentScriptContext): void {
 
   ctx.addEventListener(window, ALL_SCRIPTS_LOADED_EVENT, () => {
     allScriptsLoaded = true;
-    sendMessage('allScriptsLoaded', allScriptsLoaded).catch((error: unknown) => {
+    sendMessage('allScriptsLoaded', {
+      snapshotId: scriptSnapshotId,
+      loaded: allScriptsLoaded
+    }).catch((error: unknown) => {
       if (ctx.isInvalid) return;
       log.debug('All-scripts-loaded push skipped', error instanceof Error ? error.message : error);
     });

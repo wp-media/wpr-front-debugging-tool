@@ -82,17 +82,31 @@ describe('lazy push listeners over the real messenger', () => {
     const miss = /Could not establish connection/;
 
     await expect(page.sendMessage('notifyPanelReload', NOTICE)).rejects.toThrow(miss);
-    await expect(page.sendMessage('allScriptsLoaded', true)).rejects.toThrow(miss);
+    await expect(
+      page.sendMessage('allScriptsLoaded', {
+        snapshotId: '0123456789abcdef0123456789abcdef',
+        loaded: true
+      })
+    ).rejects.toThrow(miss);
 
     const accept = connect.mock.calls[0]?.[0] as (port: unknown) => void;
     const port = portDouble({ sender: { id: ID, url: `${ROOT}panel.html` } });
     accept(port);
     port.deliver({ tabId: 4 });
     await expect(page.sendMessage('notifyPanelReload', NOTICE)).resolves.toBe(true);
-    await expect(page.sendMessage('undefinedReferencesUpdated', ['w'])).resolves.toBe(true);
+    await expect(
+      page.sendMessage('undefinedReferencesUpdated', {
+        snapshotId: '0123456789abcdef0123456789abcdef',
+        words: ['w']
+      })
+    ).resolves.toBe(true);
     expect(port.posted).toEqual([
       { tabId: 4, push: 'notifyPanelReload', data: NOTICE },
-      { tabId: 4, push: 'undefinedReferencesUpdated', data: ['w'] }
+      {
+        tabId: 4,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['w'] }
+      }
     ]);
 
     port.closeFromFarSide();
