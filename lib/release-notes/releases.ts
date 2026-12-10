@@ -23,6 +23,7 @@ export interface ReleaseEntry {
 
 /** Every release, newest first. */
 export const RELEASES = [
+  { version: '3.0.1', announce: false },
   { version: '3.0.0', announce: true, date: '2026-11-30' }
 ] as const satisfies readonly ReleaseEntry[];
 

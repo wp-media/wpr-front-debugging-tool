@@ -27,7 +27,7 @@ More: [RUCSS Tester](store/screenshots/04-rucss-tester.png) · [Beacon Tester](s
 
 ## Install
 
-Store listings are pending. To load a build: `pnpm build` → `chrome://extensions` → Developer mode → Load unpacked → `.output/chrome-mv3`; Firefox: `pnpm build:firefox` → `about:debugging` → **This Firefox** → **Load Temporary Add-on…** → pick any file in `.output/firefox-mv2` (a temporary add-on is removed when Firefox restarts). Minimum versions: Chrome 145, Firefox 150 (`wxt.config.ts`).
+Chrome and other Chromium-based browsers: [Chrome Web Store](https://chromewebstore.google.com/detail/wpr-front-debugging-tool/kgiciikicpacmfaldbhjjalbkpdejned). Firefox: store listing pending. To load a build instead: `pnpm build` → `chrome://extensions` → Developer mode → Load unpacked → `.output/chrome-mv3`; Firefox: `pnpm build:firefox` → `about:debugging` → **This Firefox** → **Load Temporary Add-on…** → pick any file in `.output/firefox-mv2` (a temporary add-on is removed when Firefox restarts). Minimum versions: Chrome 145, Firefox 150 (`wxt.config.ts`).
 
 ## Development
 
