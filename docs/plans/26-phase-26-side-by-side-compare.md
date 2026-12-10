@@ -487,7 +487,7 @@ Deps: P26E.3. Size: s. Difficulty: medium. **Goal:** no false areas on identical
 Deps: the built phases. Size: m. Difficulty: medium. **Goal:** proof on real browsers. **Done when:** Chromium e2e matrix green; Firefox checklist results recorded and every failure fixed or hidden with a reason.
 
 - [ ] Chromium e2e matrix: modes × presentation (auto/desktop/phone) × same/cross-origin; drawer; Find changes (mocked capture + one real-capture smoke if the harness allows it); Measure on one page.
-- [ ] Firefox: automated runs where the Firefox harness research allows it (README Firefox row). Then an **owner checklist** with steps + expected results:
+- [ ] Firefox: automated `*.ff.ts` specs in the [P27 Firefox tier](./27-phase-27-firefox-browser-tests.md) (incl. the Difference blend pixels and `captureVisibleTab` after a toolbar click). Then an **owner checklist** with steps + expected results:
   1. view modes incl. Difference colors;
   2. Quick look drawer (frame access + observers through Xray);
   3. errors only on Cached (MAIN registration);

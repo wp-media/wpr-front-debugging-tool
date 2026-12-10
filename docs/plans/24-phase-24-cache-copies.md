@@ -404,7 +404,7 @@ Deps: P24D, P24E.3. Size: s. Difficulty: medium. **Goal:** proof on real browser
   - no probe-shape rule left afterwards;
   - the P24E.3 matrix.
 - [ ] Chrome 145 (floor) once if available; else record "unverified 145–158; the token self-check covers it".
-- [ ] **Firefox:** run whatever the Firefox harness research allows automatically (see the [README](./README.md) Firefox row). Hand the owner a checklist with steps and expected results:
+- [ ] **Firefox:** automate what the [P27 Firefox tier](./27-phase-27-firefox-browser-tests.md) can (`*.ff.ts` specs). Hand the owner a checklist with steps and expected results:
   1. Check both copies on `/fdt/` (expect two stamps, `wpr_mobile` on the phone row; a "Got the desktop copy" message means the UA seam failed);
   2. Test cache reuse on `/fdt/` and `?fdt-no-store=1`;
   3. the labels and tooltips.
