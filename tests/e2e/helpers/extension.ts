@@ -52,7 +52,7 @@ import { HOST_RESOLVER_RULES } from './blocked-hosts';
  * with the default, so the harness bounds it itself and reports the bundle
  * path on failure.
  */
-const LAUNCH_TIMEOUT_MS = 30_000;
+export const LAUNCH_TIMEOUT_MS = 30_000;
 
 /** The unpacked bundle the harness loads (the current `pnpm build` output). */
 export const EXTENSION_PATH = path.resolve(
@@ -63,6 +63,16 @@ export const EXTENSION_PATH = path.resolve(
   '.output',
   'chrome-mv3'
 );
+
+/**
+ * The Chromium arguments every extension launch carries: the unpacked bundle
+ * (and nothing else) loaded, and the blocked hosts no run may reach.
+ */
+export const EXTENSION_LAUNCH_ARGS: readonly string[] = [
+  `--disable-extensions-except=${EXTENSION_PATH}`,
+  `--load-extension=${EXTENSION_PATH}`,
+  HOST_RESOLVER_RULES
+];
 
 /** The fixture server's primary local origin (`localhost`; `127.0.0.1` is
  * the distinct-origin partner, exercised through the cross-origin fixture's
@@ -208,10 +218,8 @@ export class ExtensionDriver {
           : { deviceScaleFactor: this.deviceScaleFactor }),
         timeout: LAUNCH_TIMEOUT_MS,
         args: [
-          `--disable-extensions-except=${EXTENSION_PATH}`,
-          `--load-extension=${EXTENSION_PATH}`,
-          // Every launch, relaunches included: no run ever reaches these hosts.
-          HOST_RESOLVER_RULES,
+          // Every launch, relaunches included: no run ever reaches the blocked hosts.
+          ...EXTENSION_LAUNCH_ARGS,
           ...this.launchArgs,
           ...extraArgs
         ]

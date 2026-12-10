@@ -93,7 +93,7 @@ function makeShell(canRequest = true): ShellParts {
     },
     deliverReload: () => {
       if (receivers === null) throw new Error('shell receivers are not registered');
-      receivers.onPanelReload(77);
+      receivers.onPanelReload('0123456789abcdef0123456789abcdef', 77);
     },
     deliver: (channel, payload) => {
       if (receivers === null) throw new Error('shell receivers are not registered');

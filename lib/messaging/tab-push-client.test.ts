@@ -4,6 +4,9 @@ import { selectTabPushConnect, subscribeTabPushes } from './tab-push-client';
 import { portDouble, type PortDouble } from './tab-push-port.fixtures';
 import type { TabPushEnvelope } from './tab-pushes';
 
+/** The capture push's payload (a generated snapshot id). */
+const NOTICE = { snapshotId: '0123456789abcdef0123456789abcdef' };
+
 /** A logger double (no console noise; calls assertable). */
 function logDouble() {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } satisfies Logger;
@@ -60,13 +63,29 @@ describe('subscribeTabPushes — subscription', () => {
 
   it('hands every valid envelope to the receiver, rebuilt by the contract', () => {
     const { port, onPush } = subscribed();
-    port.deliver({ tabId: 7, push: 'notifyPanelReload' });
-    port.deliver({ tabId: 7, push: 'allScriptsLoaded', data: true });
-    port.deliver({ tabId: 7, push: 'undefinedReferencesUpdated', data: ['jQuery'] });
+    port.deliver({ tabId: 7, push: 'notifyPanelReload', data: NOTICE });
+    port.deliver({
+      tabId: 7,
+      push: 'allScriptsLoaded',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+    });
+    port.deliver({
+      tabId: 7,
+      push: 'undefinedReferencesUpdated',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+    });
     expect(onPush.mock.calls.map(([envelope]) => envelope)).toEqual([
-      { tabId: 7, push: 'notifyPanelReload' },
-      { tabId: 7, push: 'allScriptsLoaded', data: true },
-      { tabId: 7, push: 'undefinedReferencesUpdated', data: ['jQuery'] }
+      { tabId: 7, push: 'notifyPanelReload', data: NOTICE },
+      {
+        tabId: 7,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 7,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+      }
     ]);
   });
 
@@ -76,7 +95,7 @@ describe('subscribeTabPushes — subscription', () => {
       null,
       { tabId: 7, push: 'panelSearch', data: {} },
       { tabId: 7, push: 'allScriptsLoaded', data: 'yes' },
-      { tabId: 7, push: 'notifyPanelReload', extra: 1 }
+      { tabId: 7, push: 'notifyPanelReload', data: NOTICE, extra: 1 }
     ]) {
       port.deliver(message);
     }
@@ -89,8 +108,8 @@ describe('subscribeTabPushes — subscription', () => {
       throw new Error('receiver broke');
     });
     const { port, log } = subscribed(7, onPush);
-    port.deliver({ tabId: 7, push: 'notifyPanelReload' });
-    port.deliver({ tabId: 7, push: 'notifyPanelReload' });
+    port.deliver({ tabId: 7, push: 'notifyPanelReload', data: NOTICE });
+    port.deliver({ tabId: 7, push: 'notifyPanelReload', data: NOTICE });
     expect(onPush).toHaveBeenCalledTimes(2);
     expect(log.error).toHaveBeenCalledTimes(2);
     expect(port.listenerCounts()).toEqual({ message: 1, disconnect: 1 });
@@ -104,7 +123,7 @@ describe('subscribeTabPushes — lifetime', () => {
     stop();
     expect(port.disconnects).toBe(1);
     expect(port.listenerCounts()).toEqual({ message: 0, disconnect: 0 });
-    port.deliver({ tabId: 7, push: 'notifyPanelReload' });
+    port.deliver({ tabId: 7, push: 'notifyPanelReload', data: NOTICE });
     expect(onPush).not.toHaveBeenCalled();
   });
 

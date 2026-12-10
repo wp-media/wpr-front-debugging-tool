@@ -20,6 +20,7 @@ import { SEARCH_DEBOUNCE_MS, createSearchStore, type SearchStore } from './searc
 import { NO_PAGE_TRANSPORT_REASON, createFdtDataStore, type FdtDataStore } from './use-fdt-data';
 import { makeFdtData, makeHardReloadBudget, makeLazyImage, makeMemoryStorage } from './fixtures';
 import { createHardReloadBudget, type HardReloadBudget } from './hard-reload-budget';
+import { RelayUnavailableError } from '../../../lib/messaging/tab-relay-client';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -28,6 +29,9 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+/** The capture id a capture push names by default (no fixture payload carries it). */
+const PUSHED_SNAPSHOT = 'feedfacefeedfacefeedfacefeedface';
 
 /**
  * The whole fake edge world: registered receivers (tests deliver exactly
@@ -54,14 +58,25 @@ function fakeWorld(initial: { request: Promise<unknown>; inspectedTabId?: number
     deliverPanelSearch(action: PanelSearchAction): void {
       receivers?.onPanelSearch(action);
     },
-    deliverAllScriptsLoaded(loaded: boolean, senderTabId: number | null = 42): void {
-      receivers?.onAllScriptsLoaded(loaded, senderTabId);
+    deliverAllScriptsLoaded(
+      loaded: boolean,
+      senderTabId: number | null = 42,
+      snapshotId = PUSHED_SNAPSHOT
+    ): void {
+      receivers?.onAllScriptsLoaded({ snapshotId, loaded }, senderTabId);
     },
-    deliverUndefinedReferences(words: string[], senderTabId: number | null = 42): void {
-      receivers?.onUndefinedReferences(words, senderTabId);
+    deliverUndefinedReferences(
+      words: string[],
+      senderTabId: number | null = 42,
+      snapshotId = PUSHED_SNAPSHOT
+    ): void {
+      receivers?.onUndefinedReferences({ snapshotId, words }, senderTabId);
     },
-    deliverPanelReload(senderTabId: number | null = 42): void {
-      receivers?.onPanelReload(senderTabId);
+    deliverPanelReload(senderTabId: number | null = 42, snapshotId = PUSHED_SNAPSHOT): void {
+      receivers?.onPanelReload(snapshotId, senderTabId);
+    },
+    deliverNavigated(url: string | null = 'https://site.test/next'): void {
+      receivers?.onInspectedNavigated(url);
     },
     /** Whether the receivers are registered and armed. */
     get receiversArmed(): boolean {
@@ -652,24 +667,30 @@ describe('unloaded-window push buffer', () => {
     expect(data.allScriptsLoaded).toBe(true);
   });
 
-  it('drains only once per settle — an acknowledged push is never re-applied', async () => {
-    const world = fakeWorld({ request: Promise.resolve(makeFdtData({ allScriptsLoaded: false })) });
+  it('drains only once per settle — a drained push never lands on a later page', async () => {
+    const PAGE_ONE = '11111111111111111111111111111111';
+    const PAGE_TWO = '22222222222222222222222222222222';
+    const world = fakeWorld({
+      request: Promise.resolve(makeFdtData({ scriptSnapshotId: PAGE_ONE, allScriptsLoaded: false }))
+    });
     const store = makeStore(world);
     store.start();
-    world.deliverAllScriptsLoaded(true, 42);
+    world.deliverAllScriptsLoaded(true, 42, PAGE_ONE);
     await drained();
-    // Drained: the buffered value is on the store, then a live push moves it.
+    // Drained onto its own page's data.
     expect(loadedData(store.state()).allScriptsLoaded).toBe(true);
-    world.deliverAllScriptsLoaded(false, 42);
-    expect(loadedData(store.state()).allScriptsLoaded).toBe(false);
 
-    // A later settle (the soft refresh) must not resurrect the drained
-    // value: the buffer was emptied at the first drain, so only the flight's
-    // own payload applies.
-    world.pending = Promise.resolve(makeFdtData({ allScriptsLoaded: true }));
-    world.deliverPanelReload(42);
+    // The next page's answer must not inherit it: the buffer was emptied at
+    // the first drain, so only the flight's own payload applies.
+    world.pending = Promise.resolve(
+      makeFdtData({ scriptSnapshotId: PAGE_TWO, allScriptsLoaded: false })
+    );
+    world.deliverPanelReload(42, PAGE_TWO);
     await drained();
-    expect(loadedData(store.state()).allScriptsLoaded).toBe(true);
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_TWO,
+      allScriptsLoaded: false
+    });
   });
 
   it('holds the buffer for a loaded state when a settle errors instead', async () => {
@@ -702,5 +723,456 @@ describe('unloaded-window push buffer', () => {
     store.start();
     await drained();
     expect(loadedData(store.state()).allScriptsLoaded).toBe(false);
+  });
+});
+
+describe('page changes (navigation signal + capture push)', () => {
+  /** A loaded page's capture id (generated-id shape). */
+  const PAGE_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const PAGE_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const pageA = makeFdtData({ scriptSnapshotId: PAGE_A });
+  const pageB = makeFdtData({ scriptSnapshotId: PAGE_B, allScriptsLoaded: true });
+
+  /** A store booted onto page A. */
+  async function readyOnA() {
+    const world = fakeWorld({ request: Promise.resolve(pageA) });
+    const store = makeStore(world);
+    store.start();
+    await drained();
+    expect(loadedData(store.state()).scriptSnapshotId).toBe(PAGE_A);
+    return { world, store };
+  }
+
+  it('soft-refreshes on a navigation while ready', async () => {
+    const { world, store } = await readyOnA();
+    world.pending = Promise.resolve(pageB);
+    world.deliverNavigated();
+    expect(store.state()).toMatchObject({ status: 'refreshing', data: pageA });
+    await drained();
+    expect(loadedData(store.state())).toEqual(pageB);
+    expect(world.request).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips a capture push naming the page already shown (no request)', async () => {
+    const { world, store } = await readyOnA();
+    world.deliverPanelReload(42, PAGE_A);
+    expect(store.state()).toMatchObject({ status: 'ready' });
+    expect(world.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes on a capture push naming another page', async () => {
+    const { world, store } = await readyOnA();
+    world.pending = Promise.resolve(pageB);
+    world.deliverPanelReload(42, PAGE_B);
+    await drained();
+    expect(loadedData(store.state())).toEqual(pageB);
+  });
+
+  it('the stale-answer race: a navigation during a request answered by the old page asks again', async () => {
+    const { world, store } = await readyOnA();
+    // A refresh is in the air; the old document answers it...
+    const stale = handover();
+    world.pending = stale.promise;
+    store.reload();
+    // ...after the tab navigated (the signal lands mid-flight).
+    world.deliverNavigated();
+    world.pending = Promise.resolve(pageB);
+    stale.release(pageA);
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(3);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('recovers when the in-flight request fails as the old page unloads', async () => {
+    const { world, store } = await readyOnA();
+    const dying = handover();
+    world.pending = dying.promise;
+    store.reload();
+    world.deliverPanelReload(42, PAGE_B);
+    world.pending = Promise.resolve(pageB);
+    dying.reject(new Error('The message port closed before a response was received.'));
+    await drained();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('asks no more when the in-flight answer already shows the pushed capture', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    world.deliverNavigated(); // the navigation's own request reaches page B
+    world.deliverPanelReload(42, PAGE_B); // B's push lands while it is in the air
+    flight.release(pageB);
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(2);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('owes one follow-up per settle, however many signals landed (no loop)', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated();
+    world.deliverNavigated();
+    world.deliverPanelReload(42, PAGE_B);
+    world.pending = Promise.resolve(pageB);
+    flight.release(pageA);
+    await drained();
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(3);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('follows a boot fetch interrupted by a navigation too', async () => {
+    const boot = handover();
+    const world = fakeWorld({ request: boot.promise });
+    const store = makeStore(world);
+    store.start();
+    world.deliverNavigated();
+    world.pending = Promise.resolve(pageB);
+    boot.release(pageA);
+    await drained();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('never follows up after the relay became unavailable (terminal)', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated();
+    flight.reject(new RelayUnavailableError('refused', 'getFdtData'));
+    await drained();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'unavailable' });
+    expect(world.request).toHaveBeenCalledTimes(2);
+  });
+
+  it('a stopped store forgets owed follow-ups', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated();
+    store.stop();
+    flight.release(pageA);
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again when a mid-flight push names a page the settle does not show', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverPanelReload(42, PAGE_B);
+    world.pending = Promise.resolve(pageB);
+    flight.release(pageA);
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(3);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('a foreign tab’s push mid-flight owes nothing', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverPanelReload(7, PAGE_B);
+    flight.release(pageA);
+    await drained();
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(2);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageA });
+  });
+
+  it('skips the follow-up once the contract fallback reloads the panel', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated();
+    flight.release({ not: 'engine output' });
+    await drained();
+    await drained();
+    expect(world.reload).toHaveBeenCalledOnce();
+    expect(world.request).toHaveBeenCalledTimes(2);
+    expect(store.state()).toMatchObject({ status: 'error', hardReload: true });
+  });
+
+  it('keeps the follow-up when the fallback’s reload is already spent (the only recovery)', async () => {
+    const budget = makeHardReloadBudget();
+    expect(budget.claim()).toBe(true); // this streak's reload already happened
+    const world = fakeWorld({ request: Promise.resolve(pageA) });
+    const store = makeStore(world, createSearchStore(), budget);
+    store.start();
+    await drained();
+    budget.claim(); // the streak continues across the boot (no reset yet)
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated();
+    world.pending = Promise.resolve(pageB);
+    flight.release({ not: 'engine output' });
+    await drained();
+    await drained();
+    expect(world.reload).not.toHaveBeenCalled();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('ignores navigations once unavailable (terminal)', async () => {
+    const world = fakeWorld({ request: Promise.resolve(pageA) });
+    const store = makeStore(world, undefined, undefined, false);
+    store.start();
+    world.deliverNavigated();
+    world.deliverPanelReload(42, PAGE_B);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'unavailable' });
+    expect(world.request).not.toHaveBeenCalled();
+  });
+
+  it('re-asks a page with no receiver yet after a navigation, keeping the old data', async () => {
+    const { world, store } = await readyOnA();
+    const noReceiver = new Error('Could not establish connection. Receiving end does not exist.');
+    let calls = 0;
+    world.request.mockImplementation(() => {
+      calls += 1;
+      return calls <= 3 ? Promise.reject(noReceiver) : Promise.resolve(pageB);
+    });
+    world.deliverNavigated('https://site.test/next');
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'refreshing', data: pageA });
+    // Three misses → three waits (100, 200, 400 ms); still refreshing before the last.
+    await vi.advanceTimersByTimeAsync(100 + 200 + 399);
+    expect(store.state()).toMatchObject({ status: 'refreshing', data: pageA });
+    await vi.advanceTimersByTimeAsync(1);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+    expect(calls).toBe(4);
+  });
+
+  it('shows the no-receiver error once the re-ask backoff is spent', async () => {
+    const { world, store } = await readyOnA();
+    world.request.mockImplementation(() =>
+      Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+    );
+    world.deliverNavigated('https://site.test/next');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    expect(world.request).toHaveBeenCalledTimes(1 + 1 + 6); // boot + first ask + re-asks
+  });
+
+  it('never re-asks after a navigation to a page the content script does not serve', async () => {
+    const { world, store } = await readyOnA();
+    world.request.mockImplementation(() =>
+      Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+    );
+    world.deliverNavigated('chrome://newtab/');
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    expect(world.request).toHaveBeenCalledTimes(2);
+  });
+
+  it('never re-asks other failures, nor no-receiver outside a navigation', async () => {
+    const { world, store } = await readyOnA();
+    world.request.mockImplementation(() => Promise.reject(new Error('boom')));
+    world.deliverNavigated('https://site.test/next');
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    expect(world.request).toHaveBeenCalledTimes(2);
+
+    world.request.mockImplementation(() =>
+      Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+    );
+    store.reload();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    expect(world.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('re-asks in the follow-up a mid-flight navigation owes', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated('https://site.test/next');
+    let calls = 0;
+    world.request.mockImplementation(() => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+        : Promise.resolve(pageB);
+    });
+    flight.release(pageA);
+    await drained();
+    await vi.advanceTimersByTimeAsync(100);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('keeps the old data on screen when the old page dies mid-refresh as the tab navigates', async () => {
+    const { world, store } = await readyOnA();
+    const dying = handover();
+    world.pending = dying.promise;
+    store.reload();
+    world.deliverNavigated('https://site.test/next');
+    const next = handover();
+    world.pending = next.promise;
+    dying.reject(new Error('The message port closed before a response was received.'));
+    await drained();
+    // Never error, never a bare loading view: the same flight asks the new page.
+    expect(store.state()).toMatchObject({ status: 'refreshing', data: pageA });
+    expect(world.request).toHaveBeenCalledTimes(3);
+    next.release(pageB);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('a stop ends the re-ask backoff and nothing writes into the stopped store', async () => {
+    const { world, store } = await readyOnA();
+    world.request.mockImplementation(() =>
+      Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+    );
+    world.deliverNavigated('https://site.test/next');
+    await drained();
+    const asked = world.request.mock.calls.length;
+    const before = store.state();
+    store.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await drained();
+    expect(world.request).toHaveBeenCalledTimes(asked);
+    expect(store.state()).toBe(before);
+  });
+
+  it('a capture push during a backoff slice re-asks at once', async () => {
+    const { world, store } = await readyOnA();
+    let calls = 0;
+    world.request.mockImplementation(() => {
+      calls += 1;
+      return calls <= 4
+        ? Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+        : Promise.resolve(pageB);
+    });
+    world.deliverNavigated('https://site.test/next');
+    // Three misses deep: now sleeping the 400 ms slice... then the page pushes.
+    await vi.advanceTimersByTimeAsync(100 + 200 + 400 + 10);
+    expect(calls).toBe(4);
+    world.deliverPanelReload(42, PAGE_B);
+    await drained();
+    await drained();
+    expect(calls).toBe(5);
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('a mid-flight navigation to a page the content script does not serve never backs off', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated('chrome://newtab/');
+    world.request.mockImplementation(() =>
+      Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+    );
+    flight.release(pageA);
+    await drained();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    expect(world.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('the latest mid-flight navigation decides whether the follow-up backs off', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    world.deliverNavigated('chrome://newtab/');
+    world.deliverNavigated('https://site.test/next');
+    let calls = 0;
+    world.request.mockImplementation(() => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'))
+        : Promise.resolve(pageB);
+    });
+    flight.release(pageA);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'refreshing' });
+    await vi.advanceTimersByTimeAsync(100);
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
+  });
+
+  it('a push landing during a refresh survives an answer built before it', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    store.reload();
+    // The page's scripts finish while the answer is in transit...
+    world.deliverAllScriptsLoaded(true, 42, PAGE_A);
+    world.deliverUndefinedReferences(['jQuery', 'wp'], 42, PAGE_A);
+    // ...and the answer, built just before, still says otherwise.
+    flight.release(
+      makeFdtData({
+        scriptSnapshotId: PAGE_A,
+        allScriptsLoaded: false,
+        undefinedReferencesOnPage: ['jQuery']
+      })
+    );
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      allScriptsLoaded: true,
+      undefinedReferencesOnPage: ['jQuery', 'wp']
+    });
+  });
+
+  it('a push for the next page never patches the page still shown; it lands with its page', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    world.deliverNavigated('https://site.test/next');
+    world.deliverUndefinedReferences(['fromB'], 42, PAGE_B);
+    expect(loadedData(store.state()).undefinedReferencesOnPage).toEqual(
+      pageA.undefinedReferencesOnPage
+    );
+    flight.release(makeFdtData({ scriptSnapshotId: PAGE_B, undefinedReferencesOnPage: [] }));
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_B,
+      undefinedReferencesOnPage: ['fromB']
+    });
+  });
+
+  it('a push for the page still shown never lands on the next page’s answer', async () => {
+    const { world, store } = await readyOnA();
+    const flight = handover();
+    world.pending = flight.promise;
+    world.deliverNavigated('https://site.test/next');
+    world.deliverUndefinedReferences(['fromA'], 42, PAGE_A);
+    flight.release(makeFdtData({ scriptSnapshotId: PAGE_B, undefinedReferencesOnPage: [] }));
+    await drained();
+    expect(loadedData(store.state())).toMatchObject({
+      scriptSnapshotId: PAGE_B,
+      undefinedReferencesOnPage: []
+    });
+  });
+
+  it('a navigation recovers an error state', async () => {
+    const world = fakeWorld({ request: Promise.reject(new Error('no page')) });
+    const store = makeStore(world);
+    store.start();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'error' });
+    world.pending = Promise.resolve(pageB);
+    world.deliverNavigated();
+    await drained();
+    expect(store.state()).toMatchObject({ status: 'ready', data: pageB });
   });
 });

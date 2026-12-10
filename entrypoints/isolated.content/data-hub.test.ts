@@ -19,6 +19,8 @@ import {
   createCaptureWaitPoint,
   mergeErrorWords,
   onBackForwardRestore,
+  onParserDone,
+  settlesWithin,
   processSerializedPage,
   servedDetections,
   type CaptureWaitPointDeps,
@@ -390,5 +392,102 @@ describe('onBackForwardRestore', () => {
     controller.abort();
     show(true);
     expect(onRestore).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('onParserDone', () => {
+  /** A document double whose `readyState` the test moves, firing the engine's events. */
+  function documentDouble(initial: DocumentReadyState) {
+    const target = new EventTarget();
+    const doc = Object.assign(target, { readyState: initial });
+    return {
+      doc: doc as unknown as Document,
+      move: (state: DocumentReadyState, event: 'readystatechange' | 'DOMContentLoaded'): void => {
+        doc.readyState = state;
+        target.dispatchEvent(new Event(event));
+      }
+    };
+  }
+
+  /** Both outcome spies. */
+  function endDouble() {
+    return { parsed: vi.fn(), aborted: vi.fn() };
+  }
+
+  it('reports parsed at DOMContentLoaded — not at interactive (deferred scripts run between)', () => {
+    const end = endDouble();
+    const { doc, move } = documentDouble('loading');
+    onParserDone(doc, new AbortController().signal, end);
+    // The engine's order: interactive → deferred scripts → DOMContentLoaded → complete.
+    move('interactive', 'readystatechange');
+    expect(end.parsed).not.toHaveBeenCalled();
+    move('interactive', 'DOMContentLoaded');
+    expect(end.parsed).toHaveBeenCalledOnce();
+    move('complete', 'readystatechange');
+    expect(end.parsed).toHaveBeenCalledOnce();
+    expect(end.aborted).not.toHaveBeenCalled();
+  });
+
+  it('reports aborted for a load stopped mid-parse (straight to complete, no DOMContentLoaded)', () => {
+    const end = endDouble();
+    const { doc, move } = documentDouble('loading');
+    onParserDone(doc, new AbortController().signal, end);
+    move('complete', 'readystatechange');
+    expect(end.aborted).toHaveBeenCalledOnce();
+    expect(end.parsed).not.toHaveBeenCalled();
+    // Nothing after the outcome counts (a forged or late event).
+    move('complete', 'DOMContentLoaded');
+    expect(end.parsed).not.toHaveBeenCalled();
+  });
+
+  it('reports parsed at once when the parser is already done (late injection)', () => {
+    for (const state of ['interactive', 'complete'] as const) {
+      const end = endDouble();
+      onParserDone(documentDouble(state).doc, new AbortController().signal, end);
+      expect(end.parsed, state).toHaveBeenCalledOnce();
+      expect(end.aborted, state).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reports nothing once its signal aborted (context torn down)', () => {
+    const end = endDouble();
+    const controller = new AbortController();
+    const { doc, move } = documentDouble('loading');
+    onParserDone(doc, controller.signal, end);
+    controller.abort();
+    move('interactive', 'DOMContentLoaded');
+    move('complete', 'readystatechange');
+    expect(end.parsed).not.toHaveBeenCalled();
+    expect(end.aborted).not.toHaveBeenCalled();
+  });
+});
+
+describe('settlesWithin', () => {
+  it('is true when the moment settles in time, clearing its timer', async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: () => void;
+      const settled = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const answer = settlesWithin(settled, 1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      release();
+      await expect(answer).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is false when the limit passes first (a stalled parse)', async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = settlesWithin(new Promise<void>(() => undefined), 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(answer).resolves.toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

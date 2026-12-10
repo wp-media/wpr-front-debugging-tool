@@ -76,6 +76,7 @@ import { createDetailShare, DetailShareContext } from './state/detail-share';
 import { writeDetailShare } from '../../lib/storage/panel-detail-share';
 import { devtoolsInspectedTabId, fdtRequestEdges, realMessagingEdges } from './state/edges';
 import { withRelayedPushes } from './state/relayed-pushes';
+import { inspectedNavigatedEvent, withNavigationSignal } from './state/navigation-signal';
 import { createHardReloadBudget } from './state/hard-reload-budget';
 import { createShellWidth, type InlineSizeObserver } from './state/shell-width';
 import { pageViewOf } from './state/page-view';
@@ -193,10 +194,14 @@ export function PanelApp(props: AppProps): JSX.Element {
     ((): FdtDataStore => {
       // Pushes arrive directly where the panel has the `tabs` API; elsewhere
       // (Firefox) the same receivers are also fed through the background.
-      const edges = withRelayedPushes(realMessagingEdges(), {
-        connect: selectTabPushConnect(browser),
-        inspectedTabId: devtoolsInspectedTabId
-      });
+      // DevTools' own navigation event is the second page-change source.
+      const edges = withNavigationSignal(
+        withRelayedPushes(realMessagingEdges(), {
+          connect: selectTabPushConnect(browser),
+          inspectedTabId: devtoolsInspectedTabId
+        }),
+        inspectedNavigatedEvent(browser)
+      );
       return createFdtDataStore({
         inspectedTabId: devtoolsInspectedTabId,
         ...fdtRequestEdges(selectTabAsks(browser)),

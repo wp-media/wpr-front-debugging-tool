@@ -117,6 +117,67 @@ export interface SidebarEvalOutcome {
   object: Record<string, unknown>;
   /** Why the eval failed; `undefined` on a successful object result. */
   failure?: string;
+  /**
+   * The failure is the browser declining the eval for the page's current
+   * state ({@link isPageStateRefusal}) — expected, not a defect of ours, so
+   * it is logged quietly. Absent for every other failure.
+   */
+  expected?: true;
+}
+
+/**
+ * DevTools' failure text with its `%s` placeholders filled from `details`, in
+ * order (the description is a template, e.g. "Operation failed: %s").
+ *
+ * @param description The template.
+ * @param details The values, in placeholder order (absent: none).
+ * @returns The readable text: a missing or `undefined` value reads "no
+ *   details" (Chromium passes `undefined` when the protocol answered nothing).
+ */
+export function fillDescription(description: string, details: readonly unknown[] = []): string {
+  let next = 0;
+  return description.replace(/%s/g, () => {
+    const value = details[next++];
+    if (value === undefined) return NO_DETAILS;
+    return typeof value === 'string' ? value : JSON.stringify(value);
+  });
+}
+
+/** The text for a placeholder the browser gave no value for. */
+const NO_DETAILS = 'no details';
+
+/**
+ * The browser-side refusals that mean "this page cannot be evaluated now",
+ * never "the expression is wrong" — each read from the browsers' own sources:
+ * Chromium (DevTools `ExtensionServer.evaluate`): `E_FAILED` "Permission
+ * denied" (a page the extension may not inspect) or "<url> has no execution
+ * context", and `E_NOTFOUND` `<top>` (the main frame not available yet);
+ * Chromium's `E_PROTOCOLERROR` "uniqueContextId not found" (the page's
+ * context gone mid-navigation — captured in a real DevTools); Firefox (its
+ * inspected-window actor): `E_PROTOCOLERROR` for an origin the extension may
+ * not inspect or no target window. Every other code or cause — Chromium's
+ * `E_PROTOCOLERROR` carries any evaluation error — stays a real failure.
+ *
+ * @param code The failure code.
+ * @param details Its placeholder values.
+ * @returns True for a page-state refusal.
+ */
+export function isPageStateRefusal(code: string, details: readonly unknown[] = []): boolean {
+  const first = typeof details[0] === 'string' ? details[0] : '';
+  switch (code) {
+    case 'E_FAILED':
+      return first === 'Permission denied' || first.endsWith(' has no execution context');
+    case 'E_NOTFOUND':
+      return first === '<top>';
+    case 'E_PROTOCOLERROR':
+      return (
+        first === 'uniqueContextId not found' ||
+        first === 'This extension is not allowed on the current inspected window origin' ||
+        first.startsWith('The target window is not defined')
+      );
+    default:
+      return false;
+  }
 }
 
 /** Error-object text for an eval that produced no object at all. */
@@ -127,33 +188,79 @@ const NO_OBJECT_FAILURE = 'Eval did not return an object';
  * the pane always receives a displayable object (a failed eval must not
  * blank it with `undefined`).
  *
- * Chrome's contract: on failure the result is `undefined` and the exception
- * argument is set — either a DevTools-side failure (`isError`, `code`,
- * `description`) or an in-page exception (`isException`, the thrown value as
- * a string). Both become one `{ evalError }` object; so does a result that
- * is not an object at all. A record-shaped result passes through unchanged,
- * keeping the display shape the expression itself defines.
+ * The callback contract (both browsers): on failure the result is
+ * `undefined` and the exception argument is set — either a browser-side
+ * failure (`isError`, `code`, `description` with `details`) or an in-page
+ * exception (`isException`, the thrown value as a string). Firefox can also
+ * fail the call itself: the callback then runs with no arguments and
+ * `runtime.lastError` set (`callFailure`). Each becomes one `{ evalError }`
+ * object; so does a result that is not an object at all. A record-shaped
+ * result passes through unchanged, keeping the display shape the expression
+ * itself defines.
  *
  * @param result The eval callback's result argument.
  * @param exceptionInfo The eval callback's exception argument (absent on
  *   success).
+ * @param callFailure The call's `runtime.lastError` message (null: none).
  * @returns The object to display plus the failure text, if any.
  */
 export function sidebarEvalOutcome(
   result: unknown,
-  exceptionInfo: EvalExceptionInfo | undefined
+  exceptionInfo: EvalExceptionInfo | undefined,
+  callFailure: string | null = null
 ): SidebarEvalOutcome {
+  if (callFailure !== null) return { object: { evalError: callFailure }, failure: callFailure };
   if (exceptionInfo !== undefined) {
     // Exactly one of the two variants is set per the union; reading both
     // optional shapes covers either at runtime without narrowing gymnastics.
-    const failure =
-      exceptionInfo.isError === true
-        ? `${exceptionInfo.code}${exceptionInfo.description ? `: ${exceptionInfo.description}` : ''}`
-        : exceptionInfo.value;
+    if (exceptionInfo.isError === true) {
+      const description = exceptionInfo.description
+        ? `: ${fillDescription(exceptionInfo.description, exceptionInfo.details)}`
+        : '';
+      const failure = `${exceptionInfo.code}${description}`;
+      return isPageStateRefusal(exceptionInfo.code, exceptionInfo.details)
+        ? { object: { evalError: failure }, failure, expected: true }
+        : { object: { evalError: failure }, failure };
+    }
+    const failure = exceptionInfo.value;
     return { object: { evalError: failure }, failure };
   }
   if (!isRecord(result)) {
     return { object: { evalError: NO_OBJECT_FAILURE }, failure: NO_OBJECT_FAILURE };
   }
   return { object: result };
+}
+
+/** The log slice {@link logEvalOutcome} writes to. */
+export interface EvalOutcomeLog {
+  debug(message: string, ...details: unknown[]): void;
+  error(message: string, ...details: unknown[]): void;
+}
+
+/**
+ * Log one outcome: a page-state refusal quietly (debug — the pane shows why
+ * and is re-evaluated shortly, `./sidebar-refresh`), any other failure as an
+ * error with its full cause, a success not at all.
+ *
+ * @param outcome The outcome.
+ * @param log Where to write.
+ */
+export function logEvalOutcome(outcome: SidebarEvalOutcome, log: EvalOutcomeLog): void {
+  if (outcome.failure === undefined) return;
+  if (outcome.expected === true) {
+    log.debug('Lazyload sidebar eval declined for this page', outcome.failure);
+  } else {
+    log.error('Lazyload sidebar eval failed', outcome.failure);
+  }
+}
+
+/**
+ * The outcome for an eval this module could not even read (a throwing start
+ * or callback — logged where it happened).
+ *
+ * @param failure What went wrong.
+ * @returns The outcome the pane shows.
+ */
+export function failedOutcome(failure: string): SidebarEvalOutcome {
+  return { object: { evalError: failure }, failure };
 }

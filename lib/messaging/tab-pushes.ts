@@ -13,7 +13,14 @@
  */
 import { hasOnlyKeys, isRecord, ownValue } from '../../utils/is-record';
 import { numericTabId } from './sender';
-import { parseErrorWords } from './validate';
+import {
+  parseAllScriptsLoadedPush,
+  parsePanelReloadNotice,
+  parseUndefinedReferencesPush,
+  type AllScriptsLoadedPush,
+  type PanelReloadNotice,
+  type UndefinedReferencesPush
+} from './capture-pushes';
 
 /** The port name a panel subscribes with (the background ignores any other). */
 export const TAB_PUSH_PORT_NAME = 'tab-pushes';
@@ -32,11 +39,11 @@ export interface TabPushPort {
   readonly onDisconnect: PortEvent<() => void>;
 }
 
-/** The payload each relayed push carries (`undefined`: none). */
+/** The payload each relayed push carries. */
 export interface TabPushPayloads {
-  notifyPanelReload: undefined;
-  allScriptsLoaded: boolean;
-  undefinedReferencesUpdated: string[];
+  notifyPanelReload: PanelReloadNotice;
+  allScriptsLoaded: AllScriptsLoadedPush;
+  undefinedReferencesUpdated: UndefinedReferencesPush;
 }
 
 /** One relayed push's name. */
@@ -44,9 +51,7 @@ export type TabPush = keyof TabPushPayloads;
 
 /** One push for one tab, as it travels down the port. */
 export type TabPushEnvelope = {
-  [K in TabPush]: TabPushPayloads[K] extends undefined
-    ? { readonly tabId: number; readonly push: K }
-    : { readonly tabId: number; readonly push: K; readonly data: TabPushPayloads[K] };
+  [K in TabPush]: { readonly tabId: number; readonly push: K; readonly data: TabPushPayloads[K] };
 }[TabPush];
 
 /** How each push's envelope is built from an untrusted payload (null: refused). */
@@ -62,13 +67,17 @@ type EnvelopeBuilders = {
  * Each row applies the panel's own receive check for that push.
  */
 const ENVELOPE_BUILDERS: EnvelopeBuilders = {
-  notifyPanelReload: (tabId, data) =>
-    data === undefined ? { tabId, push: 'notifyPanelReload' } : null,
-  allScriptsLoaded: (tabId, data) =>
-    typeof data === 'boolean' ? { tabId, push: 'allScriptsLoaded', data } : null,
+  notifyPanelReload: (tabId, data) => {
+    const notice = parsePanelReloadNotice(data);
+    return notice === null ? null : { tabId, push: 'notifyPanelReload', data: notice };
+  },
+  allScriptsLoaded: (tabId, data) => {
+    const push = parseAllScriptsLoadedPush(data);
+    return push === null ? null : { tabId, push: 'allScriptsLoaded', data: push };
+  },
   undefinedReferencesUpdated: (tabId, data) => {
-    const words = parseErrorWords(data);
-    return words === null ? null : { tabId, push: 'undefinedReferencesUpdated', data: words };
+    const push = parseUndefinedReferencesPush(data);
+    return push === null ? null : { tabId, push: 'undefinedReferencesUpdated', data: push };
   }
 };
 

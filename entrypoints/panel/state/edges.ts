@@ -21,7 +21,14 @@
 import { onMessage } from '../../../lib/messaging/index';
 import { resolveSenderTabId } from '../../../lib/messaging/sender';
 import type { TabAsks } from '../../../lib/messaging/tab-asks';
-import { parseErrorWords, parsePanelSearchAction } from '../../../lib/messaging/validate';
+import {
+  parseAllScriptsLoadedPush,
+  parsePanelReloadNotice,
+  parseUndefinedReferencesPush,
+  type AllScriptsLoadedPush,
+  type UndefinedReferencesPush
+} from '../../../lib/messaging/capture-pushes';
+import { parsePanelSearchAction } from '../../../lib/messaging/validate';
 import { createLogger } from '../../../lib/logger';
 import type { PanelSearchAction } from '../../../lib/wp-rocket/types';
 import type { FdtDataDeps } from './use-fdt-data';
@@ -36,12 +43,20 @@ const log = createLogger('panel');
 export interface PanelReceivers {
   /** A validated devtools search action (the find stream into the store). */
   onPanelSearch(payload: PanelSearchAction): void;
-  /** All the page's scripts are loaded now (`true`). */
-  onAllScriptsLoaded(loaded: boolean, senderTabId: number | null): void;
-  /** A fresh undefined-references word list (already limit-checked). */
-  onUndefinedReferences(words: string[], senderTabId: number | null): void;
-  /** The content script just captured a fresh page (the soft-refresh trigger). */
-  onPanelReload(senderTabId: number | null): void;
+  /** A capture's scripts are all loaded now. */
+  onAllScriptsLoaded(push: AllScriptsLoadedPush, senderTabId: number | null): void;
+  /** A capture's fresh undefined-references word list (already limit-checked). */
+  onUndefinedReferences(push: UndefinedReferencesPush, senderTabId: number | null): void;
+  /** The content script just captured a page, identified by its snapshot id. */
+  onPanelReload(snapshotId: string, senderTabId: number | null): void;
+  /**
+   * The inspected window navigated (fragment-only moves filtered out). The
+   * browser's own signal: it needs no page cooperation, so it also covers a
+   * page whose capture push never reaches this panel.
+   *
+   * @param url The navigated URL (null when the event handed none).
+   */
+  onInspectedNavigated(url: string | null): void;
 }
 
 /** The receive seam the data layer runs against (tests inject doubles). */
@@ -119,24 +134,33 @@ export function realMessagingEdges(): MessagingEdges {
           return true;
         }),
         onMessage('allScriptsLoaded', ({ data, sender }) => {
-          if (typeof data === 'boolean') {
-            receivers.onAllScriptsLoaded(data, resolveSenderTabId(sender));
+          const push = parseAllScriptsLoadedPush(data);
+          if (push === null) {
+            warnInvalid('allScriptsLoaded', 'payload is not { snapshotId, loaded }');
           } else {
-            warnInvalid('allScriptsLoaded', 'non-boolean payload');
+            receivers.onAllScriptsLoaded(push, resolveSenderTabId(sender));
           }
           return true;
         }),
         onMessage('undefinedReferencesUpdated', ({ data, sender }) => {
-          const words = parseErrorWords(data);
-          if (words === null) {
-            warnInvalid('undefinedReferencesUpdated', 'word list broke its limits');
+          const push = parseUndefinedReferencesPush(data);
+          if (push === null) {
+            warnInvalid(
+              'undefinedReferencesUpdated',
+              'payload is not { snapshotId, words } or the list broke its limits'
+            );
           } else {
-            receivers.onUndefinedReferences(words, resolveSenderTabId(sender));
+            receivers.onUndefinedReferences(push, resolveSenderTabId(sender));
           }
           return true;
         }),
-        onMessage('notifyPanelReload', ({ sender }) => {
-          receivers.onPanelReload(resolveSenderTabId(sender));
+        onMessage('notifyPanelReload', ({ data, sender }) => {
+          const notice = parsePanelReloadNotice(data);
+          if (notice === null) {
+            warnInvalid('notifyPanelReload', 'payload is not { snapshotId }');
+          } else {
+            receivers.onPanelReload(notice.snapshotId, resolveSenderTabId(sender));
+          }
           return true;
         })
       ];

@@ -33,11 +33,16 @@ describe('extension messenger', () => {
   it('round-trips payload data and validates it reaches the receiver', async () => {
     const seen: string[] = [];
     const removeListener = onMessage('undefinedReferencesUpdated', ({ data }) => {
-      seen.push(...data);
+      seen.push(...data.words);
       return true;
     });
     try {
-      await expect(sendMessage('undefinedReferencesUpdated', ['jQuery', 'wp'])).resolves.toBe(true);
+      await expect(
+        sendMessage('undefinedReferencesUpdated', {
+          snapshotId: '0123456789abcdef0123456789abcdef',
+          words: ['jQuery', 'wp']
+        })
+      ).resolves.toBe(true);
       expect(seen).toEqual(['jQuery', 'wp']);
     } finally {
       removeListener();
@@ -59,7 +64,9 @@ describe('extension messenger', () => {
     // indistinguishable from a transport failure to readers.
     const removeListener = onMessage('notifyPanelReload', () => undefined);
     try {
-      await expect(sendMessage('notifyPanelReload')).resolves.toBeUndefined();
+      await expect(
+        sendMessage('notifyPanelReload', { snapshotId: '0123456789abcdef0123456789abcdef' })
+      ).resolves.toBeUndefined();
     } finally {
       removeListener();
     }

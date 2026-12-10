@@ -166,8 +166,19 @@ test.describe('panel palette: the chosen chord', () => {
       await expect(page.getByRole('combobox')).toHaveCount(0);
       await page.keyboard.press('ControlOrMeta+Alt+KeyO');
       await expect(page.getByRole('combobox')).toBeVisible();
+      // Pressed again, focus is in the palette's own text field. ⌥⌘O types
+      // nothing on macOS, so it toggles the palette closed; Ctrl+Alt+O is
+      // AltGr+O elsewhere (a character on many layouts — "ó" in Polish), so
+      // the may-type rule leaves it to the field and the palette stays open.
       await page.keyboard.press('ControlOrMeta+Alt+KeyO');
-      await expect(page.getByRole('combobox')).toHaveCount(0);
+      if (MAC) {
+        await expect(page.getByRole('combobox')).toHaveCount(0);
+      } else {
+        await page.waitForTimeout(300);
+        await expect(page.getByRole('combobox')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('combobox')).toHaveCount(0);
+      }
     } finally {
       await page.close();
     }

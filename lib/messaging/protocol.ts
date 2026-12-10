@@ -83,6 +83,11 @@ import type { LcpAnalysisReply, LcpAnalysisRequest } from './lcp-analysis';
 import type { ScriptRuntimeReply } from './script-runtime';
 import type { CurrentVisitVitalsReply } from './current-visit-vitals';
 import type { PageHeadersAsk } from './page-headers';
+import type {
+  AllScriptsLoadedPush,
+  PanelReloadNotice,
+  UndefinedReferencesPush
+} from './capture-pushes';
 import type { DataConsentAnswer, DataConsentAsk, DataConsentReply } from './data-consent';
 
 export interface ProtocolMap {
@@ -104,12 +109,15 @@ export interface ProtocolMap {
   getServedScriptTag(data: ServedScriptTagRequest): ServedScriptTagReply;
   /** Extension page → tab content script: the served detections alone. */
   getWprDetections(): WprDetections | null;
-  /** Content script → devtools (push, sender-tab checked): reload the panel. */
-  notifyPanelReload(): true;
-  /** Content script → devtools (push, sender-tab checked): refreshed word list. */
-  undefinedReferencesUpdated(data: string[]): true;
-  /** Content script → devtools (push, sender-tab checked): page scripts all loaded. */
-  allScriptsLoaded(data: boolean): true;
+  /**
+   * Content script → devtools (push, sender-tab checked): the page finished
+   * its capture — refresh the panel unless it already shows that capture.
+   */
+  notifyPanelReload(data: PanelReloadNotice): true;
+  /** Content script → devtools (push, sender-tab checked): the capture's refreshed word list. */
+  undefinedReferencesUpdated(data: UndefinedReferencesPush): true;
+  /** Content script → devtools (push, sender-tab checked): the capture's scripts all loaded. */
+  allScriptsLoaded(data: AllScriptsLoadedPush): true;
   /**
    * Devtools → panel: DevTools search action relay. The payload carries the
    * relaying devtools page's `devtools.inspectedWindow.tabId`: extension

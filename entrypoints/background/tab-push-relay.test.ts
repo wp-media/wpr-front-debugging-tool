@@ -3,6 +3,9 @@ import type { Logger } from '../../lib/logger';
 import type { LooseMessageSender } from '../../lib/messaging/sender';
 import { portDouble, type PortDouble } from '../../lib/messaging/tab-push-port.fixtures';
 
+/** The capture push's payload (a generated snapshot id). */
+const NOTICE = { snapshotId: '0123456789abcdef0123456789abcdef' };
+
 const { onMessage } = vi.hoisted(() => ({ onMessage: vi.fn() }));
 vi.mock('../../lib/messaging', () => ({ onMessage }));
 
@@ -126,13 +129,27 @@ describe('forwarding', () => {
   it('re-sends each of the three pushes to the tab’s subscribers, as envelopes', () => {
     const w = relayWorld();
     const port = w.panel(4);
-    w.push('notifyPanelReload', page(4));
-    w.push('allScriptsLoaded', page(4), true);
-    w.push('undefinedReferencesUpdated', page(4), ['jQuery']);
+    w.push('notifyPanelReload', page(4), NOTICE);
+    w.push('allScriptsLoaded', page(4), {
+      snapshotId: '0123456789abcdef0123456789abcdef',
+      loaded: true
+    });
+    w.push('undefinedReferencesUpdated', page(4), {
+      snapshotId: '0123456789abcdef0123456789abcdef',
+      words: ['jQuery']
+    });
     expect(port.posted).toEqual([
-      { tabId: 4, push: 'notifyPanelReload' },
-      { tabId: 4, push: 'allScriptsLoaded', data: true },
-      { tabId: 4, push: 'undefinedReferencesUpdated', data: ['jQuery'] }
+      { tabId: 4, push: 'notifyPanelReload', data: NOTICE },
+      {
+        tabId: 4,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 4,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+      }
     ]);
   });
 
@@ -141,7 +158,7 @@ describe('forwarding', () => {
     const first = w.panel(4);
     const second = w.panel(4);
     const other = w.panel(9);
-    w.push('notifyPanelReload', page(4));
+    w.push('notifyPanelReload', page(4), NOTICE);
     expect(first.posted).toHaveLength(1);
     expect(second.posted).toHaveLength(1);
     expect(other.posted).toHaveLength(0);
@@ -158,11 +175,11 @@ describe('forwarding', () => {
       { tab: { id: '4' }, frameId: 0, url: 'https://site.test/' },
       undefined
     ]) {
-      w.push('notifyPanelReload', sender);
+      w.push('notifyPanelReload', sender, NOTICE);
     }
     expect(port.posted).toHaveLength(0);
     // The same push from the top frame does pass (the gate, not the plumbing, refused).
-    w.push('notifyPanelReload', page(4));
+    w.push('notifyPanelReload', page(4), NOTICE);
     expect(port.posted).toHaveLength(1);
   });
 
@@ -172,8 +189,9 @@ describe('forwarding', () => {
     w.push('allScriptsLoaded', page(4), 'yes');
     w.push('undefinedReferencesUpdated', page(4), [1]);
     w.push('notifyPanelReload', page(4), { forged: true });
+    w.push('notifyPanelReload', page(4));
     expect(port.posted).toHaveLength(0);
-    expect(w.log.warn).toHaveBeenCalledTimes(3);
+    expect(w.log.warn).toHaveBeenCalledTimes(4);
   });
 
   it('drops a port whose send throws, keeping its siblings', () => {
@@ -181,7 +199,7 @@ describe('forwarding', () => {
     const dead = w.panel(4);
     const live = w.panel(4);
     dead.failPosts();
-    w.push('notifyPanelReload', page(4));
+    w.push('notifyPanelReload', page(4), NOTICE);
     expect(live.posted).toHaveLength(1);
     expect(w.relay.subscriberCount()).toBe(1);
   });
@@ -218,8 +236,8 @@ describe('lifetime — lazy listeners, no leaks', () => {
     }
     const reopened = w.panel(4);
     expect(w.listen).toHaveBeenCalledTimes(2);
-    w.push('notifyPanelReload', page(4));
-    expect(reopened.posted).toEqual([{ tabId: 4, push: 'notifyPanelReload' }]);
+    w.push('notifyPanelReload', page(4), NOTICE);
+    expect(reopened.posted).toEqual([{ tabId: 4, push: 'notifyPanelReload', data: NOTICE }]);
     expect(first.posted).toHaveLength(0);
   });
 
@@ -238,8 +256,8 @@ describe('lifetime — lazy listeners, no leaks', () => {
     const next = w.panel(4);
     expect(next.disconnects).toBe(0);
     expect(w.listen).toHaveBeenCalledTimes(2);
-    w.push('notifyPanelReload', page(4));
-    expect(next.posted).toEqual([{ tabId: 4, push: 'notifyPanelReload' }]);
+    w.push('notifyPanelReload', page(4), NOTICE);
+    expect(next.posted).toEqual([{ tabId: 4, push: 'notifyPanelReload', data: NOTICE }]);
     expect(port.posted).toHaveLength(0);
   });
 
@@ -255,8 +273,8 @@ describe('lifetime — lazy listeners, no leaks', () => {
   it('keeps a subscription across the inspected page’s navigations (same tab, same port)', () => {
     const w = relayWorld();
     const port = w.panel(4);
-    w.push('notifyPanelReload', page(4));
-    w.push('notifyPanelReload', { ...page(4), url: 'https://site.test/other/' });
+    w.push('notifyPanelReload', page(4), NOTICE);
+    w.push('notifyPanelReload', { ...page(4), url: 'https://site.test/other/' }, NOTICE);
     expect(port.posted).toHaveLength(2);
   });
 });
@@ -304,13 +322,31 @@ describe('registerTabPushRelay — production wiring', () => {
     const handlers = onMessage.mock.calls.map(
       ([, handler]) => handler as (message: { sender: unknown; data: unknown }) => unknown
     );
-    expect(handlers[0]?.({ sender: page(4), data: undefined })).toBe(true);
-    expect(handlers[1]?.({ sender: page(4), data: true })).toBe(true);
-    expect(handlers[2]?.({ sender: page(4), data: ['w'] })).toBe(true);
+    expect(handlers[0]?.({ sender: page(4), data: NOTICE })).toBe(true);
+    expect(
+      handlers[1]?.({
+        sender: page(4),
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      })
+    ).toBe(true);
+    expect(
+      handlers[2]?.({
+        sender: page(4),
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['w'] }
+      })
+    ).toBe(true);
     expect(port.posted).toEqual([
-      { tabId: 4, push: 'notifyPanelReload' },
-      { tabId: 4, push: 'allScriptsLoaded', data: true },
-      { tabId: 4, push: 'undefinedReferencesUpdated', data: ['w'] }
+      { tabId: 4, push: 'notifyPanelReload', data: NOTICE },
+      {
+        tabId: 4,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      {
+        tabId: 4,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['w'] }
+      }
     ]);
     port.closeFromFarSide();
     for (const remove of removers) expect(remove).toHaveBeenCalledOnce();

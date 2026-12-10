@@ -24,7 +24,7 @@ const log = createLogger('panel');
 export function dispatchTabPush(envelope: TabPushEnvelope, receivers: PanelReceivers): void {
   switch (envelope.push) {
     case 'notifyPanelReload':
-      receivers.onPanelReload(envelope.tabId);
+      receivers.onPanelReload(envelope.data.snapshotId, envelope.tabId);
       return;
     case 'allScriptsLoaded':
       receivers.onAllScriptsLoaded(envelope.data, envelope.tabId);

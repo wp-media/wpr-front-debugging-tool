@@ -15,11 +15,20 @@
  * search actions carry the relaying devtools page's inspected tab instead
  * (an extension send has no runtime sender tab) and are scoped identically.
  *
- * Push buffering: both push channels stream from one-shot page events, so a
- * delivery may land while no data is loaded (boot fetch in the air, an error
- * window) — those payloads are held per channel (last one wins; each push
- * carries the channel's full state) and drain onto the store the first time
- * a flight settles to a loaded state, in both arms of a refresh too.
+ * Page changes: two signals say the inspected tab may show another document
+ * — the browser's committed navigation and the content script's capture push
+ * (with the capture's id). Idle, either starts a soft refresh (a push naming
+ * the capture already shown is skipped). Landing mid-request, either is held
+ * as one owed follow-up request ({@link FollowUp}), run at the settle unless
+ * it already shows the pushed capture — the in-flight answer may come from
+ * the replaced document, so a dropped signal would strand the old page.
+ *
+ * Push buffering: both data pushes name their page capture and stream from
+ * one-shot page events, so a delivery may land while no data is loaded, for
+ * a capture not shown yet, or during a refresh whose answer predates it —
+ * those are held per channel (last one wins; each carries the channel's full
+ * state) and merged, monotonically, onto the first settled data of their own
+ * capture ({@link drainPushes}); a push never lands on another page's data.
  */
 import { createContext, createSignal, useContext, type Accessor } from 'solid-js';
 import { parseFdtDataExplained } from '../../../lib/messaging/validate';
@@ -27,11 +36,34 @@ import { isNoReceiverError } from '../../../lib/messaging/no-receiver';
 import { isRelayUnavailableError } from '../../../lib/messaging/tab-relay-client';
 import { numericTabId } from '../../../lib/messaging/sender';
 import { createLogger } from '../../../lib/logger';
-import type { FdtData, PanelSearchAction } from '../../../lib/wp-rocket/types';
+import type { PanelSearchAction } from '../../../lib/wp-rocket/types';
 import { PANEL_SEARCH_ACTIONS } from '../../../lib/wp-rocket/types';
+import type {
+  AllScriptsLoadedPush,
+  UndefinedReferencesPush
+} from '../../../lib/messaging/capture-pushes';
+import {
+  NO_PENDING_PUSHES,
+  belongsTo,
+  drainPushes,
+  holdPush,
+  mergePush,
+  type CapturePush,
+  type PendingPushes
+} from './capture-patches';
 import type { PanelReceivers } from './edges';
 import type { HardReloadBudget } from './hard-reload-budget';
 import { transitionDataState, type DataState, type FetchOutcome } from './fdt-state-machine';
+import {
+  NO_FOLLOW_UP,
+  isServedUrl,
+  needsFollowUp,
+  owedAfter,
+  receiverWaitDelay,
+  type FollowUp,
+  type PageChange
+} from './page-change';
+import { pageIdOf } from './page-identity';
 import type { SearchStore } from './search';
 
 const log = createLogger('panel');
@@ -119,8 +151,12 @@ export const NO_PAGE_TRANSPORT_REASON =
 export const RELAY_UNAVAILABLE_REASON =
   'The extension couldn’t pass this panel’s request on to the page, so page data can’t load here. Close and reopen DevTools to try again; the on-page widget still works.';
 
-/** The cause when the content script answered `null` (its processing failed). */
-const EMPTY_RESPONSE_CAUSE = 'The page produced no data — its content script could not process it.';
+/**
+ * The cause when the content script answered `null`: no capture (the parse
+ * stalled past the wait or the load was stopped) or a failed processing pass.
+ */
+const EMPTY_RESPONSE_CAUSE =
+  'The page produced no data: it was still loading, its load was stopped, or its content script could not process it. The panel updates when the page finishes loading; otherwise reload it, then retry.';
 
 /** The cause of a contract-violating payload (hard-reload fallback). */
 const CONTRACT_FAILURE_CAUSE =
@@ -134,6 +170,9 @@ const CONTRACT_FAILURE_CAUSE =
  */
 export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
   const [state, setState] = createSignal<DataState>({ status: 'idle' });
+
+  /** Set once the hard-reload fallback fired: this document is going away. */
+  let panelReloading = false;
 
   /** Receivers' stop handle (armed in `start`). */
   let stopReceivers: (() => void) | null = null;
@@ -168,6 +207,7 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
         log.error('Panel data failed its contract validation — falling back to a full reload.', {
           path: rejectedAt
         });
+        panelReloading = true;
         deps.reload();
         return;
       }
@@ -230,63 +270,166 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
   };
 
   /**
-   * The latest push each channel delivered while nothing was loaded (idle /
-   * fetching / error): held last-wins and drained onto the store at the next
-   * loaded settle. Both push channels carry the channel's full state, so the
-   * latest delivery is always the correct one to apply.
+   * Pushes not yet merged onto their capture's data: those that landed while
+   * no data was loaded, or for a capture other than the one shown (a page
+   * whose answer is still in flight), or during a refresh (re-merged onto its
+   * answer, which may predate them). Latest per channel.
    */
-  interface BufferedPatches {
-    /** Latest `allScriptsLoaded` push (absent = none arrived since the last drain). */
-    allScriptsLoaded?: boolean;
-    /** Latest `undefinedReferencesUpdated` word list (absent = none arrived). */
-    undefinedReferences?: string[];
-  }
-  let bufferedPatches: BufferedPatches = {};
+  let pendingPushes: PendingPushes = NO_PENDING_PUSHES;
 
   /**
-   * One validated push delivery: patch it into a loaded state now, or hold
-   * it in the per-channel buffer. Pushes stream from one-shot page events
+   * One validated push delivery. Pushes stream from one-shot page events
    * (`allScriptsLoaded` from the page's load event, the word list from its
-   * error batches), so delivery order vs. the request flight's reply is not
-   * guaranteed — a push landing before or during the fetch that carries the
-   * same field itself would otherwise be lost for that page load.
+   * error batches), so their order vs. a request's answer is not guaranteed:
+   * merged now onto the shown data when it is the push's capture, and held
+   * for the next settle unless the data is settled (`ready`) on that capture.
+   * Merging is monotonic ({@link mergePush}), so applying twice or late never
+   * moves the data backwards.
    *
-   * @param loadingPatch The field patch to apply onto a loaded state.
-   * @param buffered The channel's payload as it goes to the buffer.
+   * @param push The push.
    */
-  const absorbPush = (
-    loadingPatch: (data: FdtData) => FdtData,
-    buffered: BufferedPatches
-  ): void => {
+  const absorbPush = (push: CapturePush): void => {
     const current = state();
-    if (current.status === 'ready' || current.status === 'refreshing') {
-      setState({ ...current, data: loadingPatch(current.data) });
-      return;
+    const loaded = current.status === 'ready' || current.status === 'refreshing';
+    const ownCapture = loaded && belongsTo(current.data, push.snapshotId);
+    if (ownCapture) {
+      const data = mergePush(current.data, push);
+      if (data !== current.data) setState({ ...current, data });
     }
-    bufferedPatches = { ...bufferedPatches, ...buffered };
+    if (!(ownCapture && current.status === 'ready')) pendingPushes = holdPush(pendingPushes, push);
   };
 
   /**
-   * Drain the push buffer onto whatever loaded state a settle just landed
-   * (the boot fetch or a refresh's own settle — both arms drain). Route
-   * through the same loaded-state check as live arrivals, so a payload can
-   * only ever land on `ready`/`refreshing` data: a settle that errored keeps
-   * the buffer armed for the next loaded settle. The buffer resets as the
-   * drain applies, so a drained payload is not re-applied at a later settle.
+   * Merge the held pushes that belong to the data a settle just landed (both
+   * the first load and every refresh); pushes for another capture stay held.
+   * A settle that errored keeps them all for the next loaded settle.
    */
   const drainBufferedPatches = (): void => {
     const current = state();
     if (current.status !== 'ready' && current.status !== 'refreshing') return;
-    const pending = bufferedPatches;
-    bufferedPatches = {};
-    let data = current.data;
-    if (pending.allScriptsLoaded !== undefined) {
-      data = { ...data, allScriptsLoaded: pending.allScriptsLoaded };
+    const drained = drainPushes(pendingPushes, current.data);
+    pendingPushes = drained.pending;
+    if (drained.data !== current.data) setState({ ...current, data: drained.data });
+  };
+
+  /**
+   * What the page-change signals that landed during the current flight still
+   * owe its settle (see the header's page-change note).
+   */
+  let owed: FollowUp = NO_FOLLOW_UP;
+
+  /**
+   * After a settle: run the one follow-up request the mid-flight page changes
+   * owe, if the settle does not already show the page they named.
+   */
+  const settleFollowUp = (): void => {
+    // A fired contract-failure fallback reloads the whole panel document,
+    // which asks afresh: a follow-up would be waste.
+    const due = !panelReloading && needsFollowUp(owed, pageIdOf(state()));
+    const awaitPage = owed.kind === 'always' && owed.servedPage;
+    owed = NO_FOLLOW_UP;
+    if (due) {
+      log.debug('The inspected page changed during the request — asking again');
+      runFlight('refresh', awaitPage);
     }
-    if (pending.undefinedReferences !== undefined) {
-      data = { ...data, undefinedReferencesOnPage: pending.undefinedReferences };
+  };
+
+  /**
+   * The store's lifetime generation: bumped by `stop()`, so a flight (or its
+   * re-ask backoff) from before the stop never writes into the stopped store.
+   */
+  let generation = 0;
+
+  /** Wakes a sleeping re-ask early (a page change proved the tab moved on). */
+  let wakeBackoff: (() => void) | null = null;
+
+  /**
+   * Sleep one backoff slice, cut short by {@link wakeBackoff}.
+   *
+   * @param ms The slice.
+   */
+  const backoff = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        wakeBackoff = null;
+        resolve();
+      }, ms);
+      wakeBackoff = () => {
+        clearTimeout(timer);
+        wakeBackoff = null;
+        resolve();
+      };
+    });
+
+  /**
+   * One request right after a navigation to a page the content script serves:
+   * a no-receiver answer there means the new document has not parsed far
+   * enough for its content script to run, so it is re-asked on a bounded
+   * backoff ({@link receiverWaitDelay}) within the same flight — the panel
+   * keeps the previous data marked refreshing instead of flashing the error.
+   * A page change during a slice re-asks at once; a stop ends the loop.
+   *
+   * @param tabId The inspected tab.
+   * @param flightGeneration The generation the flight belongs to.
+   * @returns The first answer, or the last failure.
+   */
+  const requestAwaitingPage = async (
+    tabId: number | undefined,
+    flightGeneration: number
+  ): Promise<unknown> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await deps.request(tabId);
+      } catch (cause) {
+        const delay = isNoReceiverError(cause) ? receiverWaitDelay(attempt) : null;
+        if (delay === null) throw cause;
+        await backoff(delay);
+        // Stopped while sleeping: end here, asking nothing more.
+        if (flightGeneration !== generation) throw cause;
+      }
     }
-    if (data !== current.data) setState({ ...current, data });
+  };
+
+  /**
+   * Ask the tab once for the current flight (no machine event: the state is
+   * already `fetching`/`refreshing`). A failure while a page change is owed
+   * belongs to the replaced document (it unloaded mid-request), so the same
+   * flight asks the new one instead of settling an error — the previous data
+   * stays on screen. Every other outcome settles through the machine, then
+   * drains the push buffer and runs any owed follow-up.
+   *
+   * @param awaitPage Re-ask a no-receiver answer on the backoff.
+   * @param flightGeneration The generation the flight belongs to.
+   */
+  const ask = (awaitPage: boolean, flightGeneration: number): void => {
+    const tabId = deps.inspectedTabId() ?? undefined;
+    const current = (): boolean => flightGeneration === generation;
+    (awaitPage ? requestAwaitingPage(tabId, flightGeneration) : deps.request(tabId))
+      .then((raw) => {
+        if (!current()) return;
+        applyEvent({ type: 'settled', outcome: outcomeForResponse(raw) });
+        drainBufferedPatches();
+        settleFollowUp();
+      })
+      .catch((cause: unknown) => {
+        if (!current()) return;
+        if (isRelayUnavailableError(cause)) {
+          // The relay, not the page, failed: terminal and named, no retry.
+          log.warn('Page-data relay unavailable', { reason: cause.reason });
+          applyEvent({ type: 'unavailable', reason: RELAY_UNAVAILABLE_REASON });
+          return;
+        }
+        if (!panelReloading && needsFollowUp(owed, null)) {
+          const servedPage = owed.kind === 'always' && owed.servedPage;
+          owed = NO_FOLLOW_UP;
+          log.debug('The request failed as the inspected page changed — asking the new page');
+          ask(servedPage, flightGeneration);
+          return;
+        }
+        applyEvent({ type: 'settled', outcome: outcomeForFailure(cause) });
+        drainBufferedPatches();
+        settleFollowUp();
+      });
   };
 
   /**
@@ -294,31 +437,44 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
    * applies through the machine's table; an event the machine declines (a
    * state where it does not apply — including a second trigger while one
    * flight runs, whose settle will carry the content script's current data
-   * anyway) launches nothing: the driver never outruns its own table. When a
-   * settle lands on a loaded state, the push buffer drains onto it (both the
-   * first load and every refresh — see the header's buffering note).
+   * anyway) launches nothing: the driver never outruns its own table. A
+   * launched flight reads the tab's current document, so it clears what
+   * earlier page changes owed. When a settle lands on a loaded state, the
+   * push buffer drains onto it (both the first load and every refresh — see
+   * the header's buffering note), then any owed follow-up runs.
+   *
+   * @param kind The machine trigger.
+   * @param awaitPage The flight follows a navigation to a page the content
+   *   script serves: re-ask a no-receiver answer ({@link requestAwaitingPage}).
    */
-  const runFlight = (kind: FlightKind): void => {
+  const runFlight = (kind: FlightKind, awaitPage = false): void => {
     const before = state();
     applyEvent({ type: kind });
     if (state() === before) return;
-    const tabId = deps.inspectedTabId() ?? undefined;
-    deps
-      .request(tabId)
-      .then((raw) => {
-        applyEvent({ type: 'settled', outcome: outcomeForResponse(raw) });
-        drainBufferedPatches();
-      })
-      .catch((cause: unknown) => {
-        if (isRelayUnavailableError(cause)) {
-          // The relay, not the page, failed: terminal and named, no retry.
-          log.warn('Page-data relay unavailable', { reason: cause.reason });
-          applyEvent({ type: 'unavailable', reason: RELAY_UNAVAILABLE_REASON });
-          return;
-        }
-        applyEvent({ type: 'settled', outcome: outcomeForFailure(cause) });
-        drainBufferedPatches();
-      });
+    owed = NO_FOLLOW_UP;
+    ask(awaitPage, generation);
+  };
+
+  /**
+   * One page-change signal: soft-refresh now, or, mid-flight, owe the settle
+   * a follow-up. A capture push naming the capture already shown changes
+   * nothing (the navigation signal's request reached that page first).
+   *
+   * @param change The signal.
+   */
+  const onPageChange = (change: PageChange): void => {
+    const current = state();
+    if (current.status === 'fetching' || current.status === 'refreshing') {
+      owed = owedAfter(owed, change);
+      // A sleeping re-ask asks again now (the tab moved on, or is ready).
+      wakeBackoff?.();
+      return;
+    }
+    if (change.kind === 'captured' && pageIdOf(current) === change.snapshotId) {
+      log.debug('Capture push skipped — the panel already shows that page');
+      return;
+    }
+    runFlight('refresh', change.kind === 'navigated' && change.servedPage);
   };
 
   /**
@@ -366,19 +522,20 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
           return;
       }
     },
-    onAllScriptsLoaded(loaded: boolean, senderTabId: number | null): void {
+    onAllScriptsLoaded(push: AllScriptsLoadedPush, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
-      absorbPush((data) => ({ ...data, allScriptsLoaded: loaded }), { allScriptsLoaded: loaded });
+      absorbPush({ channel: 'allScriptsLoaded', ...push });
     },
-    onUndefinedReferences(words: string[], senderTabId: number | null): void {
+    onUndefinedReferences(push: UndefinedReferencesPush, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
-      absorbPush((data) => ({ ...data, undefinedReferencesOnPage: words }), {
-        undefinedReferences: words
-      });
+      absorbPush({ channel: 'undefinedReferences', ...push });
     },
-    onPanelReload(senderTabId: number | null): void {
+    onPanelReload(snapshotId: string, senderTabId: number | null): void {
       if (foreignPush(senderTabId)) return;
-      runFlight('refresh');
+      onPageChange({ kind: 'captured', snapshotId });
+    },
+    onInspectedNavigated(url: string | null): void {
+      onPageChange({ kind: 'navigated', servedPage: isServedUrl(url) });
     }
   };
 
@@ -387,8 +544,8 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
     start() {
       if (stopReceivers !== null) return;
       // The whole receive wiring lands here — the search relay (whose early
-      // deliveries must not depend on any fetch) and the three push
-      // channels — strictly before the flight below (see the header's mount
+      // deliveries must not depend on any fetch), the three push channels
+      // and the navigation signal — strictly before the flight below (see the header's mount
       // discipline).
       stopReceivers = deps.receive(receivers);
       if (!deps.canRequest()) {
@@ -401,9 +558,13 @@ export function createFdtDataStore(deps: FdtDataDeps): FdtDataStore {
     stop() {
       stopReceivers?.();
       stopReceivers = null;
-      // A stopped store holds no pending pushes: its next lifecycle buffers
-      // only what its own windows deliver.
-      bufferedPatches = {};
+      // A stopped store holds no pending pushes or owed follow-ups: its next
+      // lifecycle acts only on what its own windows deliver.
+      pendingPushes = NO_PENDING_PUSHES;
+      owed = NO_FOLLOW_UP;
+      // Flights from before the stop never write into this store again.
+      generation += 1;
+      wakeBackoff?.();
     },
     retry() {
       runFlight('fetch');

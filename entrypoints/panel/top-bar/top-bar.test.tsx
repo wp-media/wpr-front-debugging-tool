@@ -87,7 +87,7 @@ function makeHarness(): Harness {
     },
     deliverReload: () => {
       if (receivers === null) throw new Error('bar receivers are not registered');
-      receivers.onPanelReload(7);
+      receivers.onPanelReload('0123456789abcdef0123456789abcdef', 7);
     },
     requests: () => requests,
     data

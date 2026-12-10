@@ -9,6 +9,8 @@ import { createSearchStore } from './search';
 import { createFdtDataStore } from './use-fdt-data';
 
 const TAB = 6;
+/** A generated capture id (the push's payload shape). */
+const SNAPSHOT = '0123456789abcdef0123456789abcdef';
 
 /** A logger double (no console noise; calls assertable). */
 function logDouble() {
@@ -21,7 +23,8 @@ function receiversDouble() {
     onPanelSearch: vi.fn(),
     onAllScriptsLoaded: vi.fn(),
     onUndefinedReferences: vi.fn(),
-    onPanelReload: vi.fn()
+    onPanelReload: vi.fn(),
+    onInspectedNavigated: vi.fn()
   } satisfies PanelReceivers;
 }
 
@@ -37,12 +40,35 @@ function directEdges() {
 describe('dispatchTabPush', () => {
   it('reaches the receiver each push’s direct channel reaches, with the relayed tab', () => {
     const receivers = receiversDouble();
-    dispatchTabPush({ tabId: TAB, push: 'notifyPanelReload' }, receivers);
-    dispatchTabPush({ tabId: TAB, push: 'allScriptsLoaded', data: true }, receivers);
-    dispatchTabPush({ tabId: TAB, push: 'undefinedReferencesUpdated', data: ['wp'] }, receivers);
-    expect(receivers.onPanelReload).toHaveBeenCalledWith(TAB);
-    expect(receivers.onAllScriptsLoaded).toHaveBeenCalledWith(true, TAB);
-    expect(receivers.onUndefinedReferences).toHaveBeenCalledWith(['wp'], TAB);
+    dispatchTabPush(
+      { tabId: TAB, push: 'notifyPanelReload', data: { snapshotId: SNAPSHOT } },
+      receivers
+    );
+    dispatchTabPush(
+      {
+        tabId: TAB,
+        push: 'allScriptsLoaded',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+      },
+      receivers
+    );
+    dispatchTabPush(
+      {
+        tabId: TAB,
+        push: 'undefinedReferencesUpdated',
+        data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['wp'] }
+      },
+      receivers
+    );
+    expect(receivers.onPanelReload).toHaveBeenCalledWith(SNAPSHOT, TAB);
+    expect(receivers.onAllScriptsLoaded).toHaveBeenCalledWith(
+      { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true },
+      TAB
+    );
+    expect(receivers.onUndefinedReferences).toHaveBeenCalledWith(
+      { snapshotId: '0123456789abcdef0123456789abcdef', words: ['wp'] },
+      TAB
+    );
     expect(receivers.onPanelSearch).not.toHaveBeenCalled();
   });
 });
@@ -64,8 +90,15 @@ describe('withRelayedPushes', () => {
     withRelayedPushes(edges, { connect: () => port, inspectedTabId: () => TAB }).receive(receivers);
     expect(edges.receive).toHaveBeenCalledWith(receivers);
     expect(port.posted).toEqual([{ tabId: TAB }]);
-    port.deliver({ tabId: TAB, push: 'allScriptsLoaded', data: false });
-    expect(receivers.onAllScriptsLoaded).toHaveBeenCalledWith(false, TAB);
+    port.deliver({
+      tabId: TAB,
+      push: 'allScriptsLoaded',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: false }
+    });
+    expect(receivers.onAllScriptsLoaded).toHaveBeenCalledWith(
+      { snapshotId: '0123456789abcdef0123456789abcdef', loaded: false },
+      TAB
+    );
   });
 
   it('stops both the relayed and the direct receivers', () => {
@@ -128,12 +161,20 @@ describe('the data store fed by relayed pushes', () => {
     store.start();
     await flush();
     expect(store.state().status).toBe('ready');
-    port.deliver({ tabId: TAB, push: 'notifyPanelReload' });
+    port.deliver({ tabId: TAB, push: 'notifyPanelReload', data: { snapshotId: SNAPSHOT } });
     expect(store.state().status).toBe('refreshing');
     await flush();
     expect(request).toHaveBeenCalledTimes(2);
-    port.deliver({ tabId: TAB, push: 'allScriptsLoaded', data: true });
-    port.deliver({ tabId: TAB, push: 'undefinedReferencesUpdated', data: ['jQuery'] });
+    port.deliver({
+      tabId: TAB,
+      push: 'allScriptsLoaded',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', loaded: true }
+    });
+    port.deliver({
+      tabId: TAB,
+      push: 'undefinedReferencesUpdated',
+      data: { snapshotId: '0123456789abcdef0123456789abcdef', words: ['jQuery'] }
+    });
     const state = store.state();
     expect(state.status === 'ready' ? state.data.allScriptsLoaded : null).toBe(true);
     expect(state.status === 'ready' ? state.data.undefinedReferencesOnPage : null).toEqual([
@@ -145,7 +186,7 @@ describe('the data store fed by relayed pushes', () => {
     const { store, port, request } = relayedStore();
     store.start();
     await flush();
-    port.deliver({ tabId: TAB + 1, push: 'notifyPanelReload' });
+    port.deliver({ tabId: TAB + 1, push: 'notifyPanelReload', data: { snapshotId: SNAPSHOT } });
     await flush();
     expect(request).toHaveBeenCalledOnce();
     expect(store.state().status).toBe('ready');

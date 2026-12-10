@@ -377,6 +377,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
           )
         )
         .toBe(0);
+      // The Tab walk above scrolled the content region: a heading half above
+      // its top edge is one axe cannot read the background of (it reports the
+      // contrast "incomplete", not failing). Audit from the top, the whole page.
+      await panel.locator('[data-fdt="panel-content"]').evaluate((main) => {
+        main.scrollTop = 0;
+      });
       expect(await axeAudit(panel)).toEqual({ violations: [], incomplete: [] });
     } finally {
       await panel.close();
