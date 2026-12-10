@@ -4,10 +4,14 @@
  * inspected page's `$0`, and the eval-callback result mapping guarantees the
  * pane always receives an object.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildLazyloadSidebarExpression,
   LAZYLOAD_SIDEBAR_EXPRESSION,
+  fillDescription,
+  isPageStateRefusal,
+  logEvalOutcome,
+  failedOutcome,
   sidebarEvalOutcome
 } from './sidebar-eval';
 import { LAZYLOAD_EXCLUSIONS_LIST } from '../../lib/wp-rocket/constants';
@@ -231,6 +235,42 @@ describe('sidebarEvalOutcome', () => {
     expect(outcome.failure).toBe('E_NOTFOUND: Content script not found');
   });
 
+  it('fills the cause into the description and marks a page-state refusal expected', () => {
+    expect(
+      sidebarEvalOutcome(undefined, {
+        isError: true,
+        code: 'E_FAILED',
+        description: 'Operation failed: %s',
+        details: ['Permission denied']
+      })
+    ).toEqual({
+      object: { evalError: 'E_FAILED: Operation failed: Permission denied' },
+      failure: 'E_FAILED: Operation failed: Permission denied',
+      expected: true
+    });
+  });
+
+  it('keeps any other browser-side failure unexpected, with its cause', () => {
+    const outcome = sidebarEvalOutcome(undefined, {
+      isError: true,
+      code: 'E_PROTOCOLERROR',
+      description: 'Inspector protocol error: %s',
+      details: ['Object reference chain is too long']
+    });
+    expect(outcome.failure).toBe(
+      'E_PROTOCOLERROR: Inspector protocol error: Object reference chain is too long'
+    );
+    expect(outcome.expected).toBeUndefined();
+  });
+
+  it('a failed call (runtime.lastError, no arguments) shows its cause, unexpected', () => {
+    const outcome = sidebarEvalOutcome(undefined, undefined, 'An unexpected error occurred');
+    expect(outcome).toEqual({
+      object: { evalError: 'An unexpected error occurred' },
+      failure: 'An unexpected error occurred'
+    });
+  });
+
   it('turns a missing object result into the error object as well', () => {
     const outcome = sidebarEvalOutcome(undefined, undefined);
     expect(outcome.object).toHaveProperty('evalError');
@@ -241,5 +281,91 @@ describe('sidebarEvalOutcome', () => {
     const outcome = sidebarEvalOutcome(['not', 'an object'], undefined);
     expect(outcome.object).toHaveProperty('evalError');
     expect(outcome.failure).toBeDefined();
+  });
+});
+
+describe('fillDescription', () => {
+  it('fills each placeholder in order', () => {
+    expect(fillDescription('%s at %s', ['a', 1])).toBe('a at 1');
+  });
+
+  it('reads a missing or undefined value as "no details"; plain text stays as is', () => {
+    expect(fillDescription('error: %s', [])).toBe('error: no details');
+    expect(fillDescription('error: %s')).toBe('error: no details');
+    expect(fillDescription('Inspector protocol error: %s', [undefined])).toBe(
+      'Inspector protocol error: no details'
+    );
+    expect(fillDescription('plain', ['unused'])).toBe('plain');
+  });
+});
+
+describe('isPageStateRefusal', () => {
+  it('names the refusals the browsers return for a page they will not evaluate now', () => {
+    expect(isPageStateRefusal('E_FAILED', ['Permission denied'])).toBe(true);
+    expect(isPageStateRefusal('E_FAILED', ['https://a.test/ has no execution context'])).toBe(true);
+    expect(isPageStateRefusal('E_NOTFOUND', ['<top>'])).toBe(true);
+    expect(isPageStateRefusal('E_PROTOCOLERROR', ['uniqueContextId not found'])).toBe(true);
+    expect(
+      isPageStateRefusal('E_PROTOCOLERROR', [
+        'This extension is not allowed on the current inspected window origin'
+      ])
+    ).toBe(true);
+    expect(
+      isPageStateRefusal('E_PROTOCOLERROR', [
+        'The target window is not defined. inspectedWindow.eval not executed.'
+      ])
+    ).toBe(true);
+  });
+
+  it('keeps everything else a real failure (our expression or contract)', () => {
+    expect(isPageStateRefusal('E_FAILED', ['Bad object type'])).toBe(false);
+    expect(isPageStateRefusal('E_NOTFOUND', ['https://frame.test/'])).toBe(false);
+    expect(isPageStateRefusal('E_PROTOCOLERROR', ['Object reference chain is too long'])).toBe(
+      false
+    );
+    expect(isPageStateRefusal('E_PROTOCOLERROR', [])).toBe(false);
+    expect(isPageStateRefusal('E_BADARG', ['expression'])).toBe(false);
+    expect(isPageStateRefusal('E_FAILED')).toBe(false);
+  });
+});
+
+describe('logEvalOutcome', () => {
+  /** A log double. */
+  const logDouble = () => ({ debug: vi.fn(), error: vi.fn() });
+
+  it('logs a page-state refusal at debug only', () => {
+    const log = logDouble();
+    logEvalOutcome(
+      { object: {}, failure: 'E_FAILED: Operation failed: Permission denied', expected: true },
+      log
+    );
+    expect(log.debug).toHaveBeenCalledWith(
+      'Lazyload sidebar eval declined for this page',
+      'E_FAILED: Operation failed: Permission denied'
+    );
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it('logs any other failure as an error with its cause', () => {
+    const log = logDouble();
+    logEvalOutcome({ object: {}, failure: 'TypeError: boom' }, log);
+    expect(log.error).toHaveBeenCalledWith('Lazyload sidebar eval failed', 'TypeError: boom');
+    expect(log.debug).not.toHaveBeenCalled();
+  });
+
+  it('logs nothing for a success', () => {
+    const log = logDouble();
+    logEvalOutcome({ object: { lazyloadDetected: true } }, log);
+    expect(log.debug).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('failedOutcome', () => {
+  it('is an unexpected failure the pane shows', () => {
+    expect(failedOutcome('The eval could not start')).toEqual({
+      object: { evalError: 'The eval could not start' },
+      failure: 'The eval could not start'
+    });
   });
 });
