@@ -10,6 +10,9 @@ import {
   type TabPushPayloads
 } from './tab-pushes';
 
+/** The capture push's payload (a generated snapshot id). */
+const NOTICE = { snapshotId: '0123456789abcdef0123456789abcdef' };
+
 /** Compile-time: each relayed push's payload is the protocol row's own payload type. */
 type RowPayload<K extends keyof ProtocolMap> = Parameters<ProtocolMap[K]>[0];
 const payloadsMatchProtocol: {
@@ -50,9 +53,10 @@ describe('the closed push list', () => {
 
 describe('tabPushEnvelope — the background side', () => {
   it('wraps each push with its validated payload', () => {
-    expect(tabPushEnvelope('notifyPanelReload', 4, undefined)).toEqual({
+    expect(tabPushEnvelope('notifyPanelReload', 4, NOTICE)).toEqual({
       tabId: 4,
-      push: 'notifyPanelReload'
+      push: 'notifyPanelReload',
+      data: NOTICE
     });
     expect(tabPushEnvelope('allScriptsLoaded', 4, true)).toEqual({
       tabId: 4,
@@ -73,6 +77,8 @@ describe('tabPushEnvelope — the background side', () => {
 
   it('refuses a payload the panel’s own receiver would refuse', () => {
     expect(tabPushEnvelope('notifyPanelReload', 4, true)).toBeNull();
+    expect(tabPushEnvelope('notifyPanelReload', 4, undefined)).toBeNull();
+    expect(tabPushEnvelope('notifyPanelReload', 4, { snapshotId: 'not-an-id' })).toBeNull();
     for (const data of ['true', 1, null, undefined]) {
       expect(tabPushEnvelope('allScriptsLoaded', 4, data), String(data)).toBeNull();
     }
@@ -102,7 +108,7 @@ describe('tabPushEnvelope — the background side', () => {
 describe('parseTabPushEnvelope — the panel side', () => {
   it('round-trips every envelope the background builds', () => {
     for (const envelope of [
-      tabPushEnvelope('notifyPanelReload', 0, undefined),
+      tabPushEnvelope('notifyPanelReload', 0, NOTICE),
       tabPushEnvelope('allScriptsLoaded', 7, true),
       tabPushEnvelope('undefinedReferencesUpdated', 7, ['x'])
     ]) {
@@ -121,8 +127,9 @@ describe('parseTabPushEnvelope — the panel side', () => {
       { tabId: '1', push: 'notifyPanelReload' },
       { tabId: 1, push: 'panelSearch', data: { action: 'cancelSearch' } },
       { tabId: 1, push: 'toString' },
-      { tabId: 1, push: 'notifyPanelReload', extra: true },
+      { tabId: 1, push: 'notifyPanelReload', data: NOTICE, extra: true },
       { tabId: 1, push: 'notifyPanelReload', data: 1 },
+      { tabId: 1, push: 'notifyPanelReload' },
       { tabId: 1, push: 'allScriptsLoaded' },
       { tabId: 1, push: 'allScriptsLoaded', data: 'yes' },
       { tabId: 1, push: 'undefinedReferencesUpdated', data: [42] }

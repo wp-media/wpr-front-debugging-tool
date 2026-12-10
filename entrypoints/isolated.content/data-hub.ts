@@ -315,6 +315,86 @@ export function mergeErrorWords(existing: string[], incoming: string[]): string[
   return merged.slice(0, ERROR_WORD_LIMIT);
 }
 
+/** How {@link onParserDone} reports the end of the document's parse. */
+export interface ParserEnd {
+  /** The parse finished: `DOMContentLoaded` (after deferred scripts ran). */
+  parsed(): void;
+  /**
+   * The load was stopped mid-parse (Esc, the Stop button, `window.stop()`):
+   * the document jumped to `complete` without `DOMContentLoaded`, so it holds
+   * a truncated page that must not be analysed as the whole one.
+   */
+  aborted(): void;
+}
+
+/**
+ * Report, once, how the document's parse ended. The capture moment stays
+ * `DOMContentLoaded` (`readystatechange` to `interactive` fires before the
+ * deferred scripts run, so it is not one); a `readystatechange` to
+ * `complete` with no `DOMContentLoaded` before it is the stopped-load case,
+ * which would otherwise leave every reader waiting for a capture that never
+ * comes. Already past `loading` (late injection): `parsed` now.
+ *
+ * @param target The page's document.
+ * @param signal Removes the listeners (the content script's context).
+ * @param end The two outcomes; exactly one is called, at most once.
+ */
+export function onParserDone(
+  target: Pick<Document, 'addEventListener' | 'readyState'>,
+  signal: AbortSignal,
+  end: ParserEnd
+): void {
+  if (target.readyState !== 'loading') {
+    end.parsed();
+    return;
+  }
+  const done = new AbortController();
+  const options = { passive: true, signal: AbortSignal.any([signal, done.signal]) };
+  target.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      done.abort();
+      end.parsed();
+    },
+    options
+  );
+  target.addEventListener(
+    'readystatechange',
+    () => {
+      if (target.readyState !== 'complete') return;
+      done.abort();
+      end.aborted();
+    },
+    options
+  );
+}
+
+/**
+ * Whether `settled` resolves within `limitMs`: bounds a wait on the page's
+ * capture, which never comes while a page's parse stalls (an endless or
+ * blocked response) — a waiting reader then answers "no data" instead of
+ * hanging, and the capture push recovers the panel if the parse ends later.
+ * The timer is cleared as soon as `settled` resolves.
+ *
+ * @param settled The awaited moment (never rejects).
+ * @param limitMs The bound.
+ * @returns True when it settled in time.
+ */
+export function settlesWithin(settled: Promise<void>, limitMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      resolve(false);
+    }, limitMs);
+    void settled.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+/** How long a panel ask waits for a still-parsing page's capture. */
+export const CAPTURE_WAIT_LIMIT_MS = 15_000;
+
 /**
  * Call `onRestore` each time the page is shown again from the back/forward
  * cache: the same document comes back without a load, so nothing else tells
@@ -393,7 +473,8 @@ export function setupDataHub(ctx: ContentScriptContext): void {
   };
 
   const notifyPanel = (): void => {
-    sendMessage('notifyPanelReload').catch((error: unknown) => {
+    // The capture's id lets a panel that already asked this page skip a re-ask.
+    sendMessage('notifyPanelReload', { snapshotId: scriptSnapshotId }).catch((error: unknown) => {
       // Expected whenever devtools is not open (or is busy reloading).
       if (ctx.isInvalid) return;
       log.debug(
@@ -420,9 +501,10 @@ export function setupDataHub(ctx: ContentScriptContext): void {
   // captured) main-frame headers, then tell devtools to reload its panel.
   /**
    * The capture's one wait point ({@link createCaptureWaitPoint}): the pass's
-   * source exists from here on, and an invalidated-before-DCL context still
-   * releases its waiter — the context-owned DCL listener disappears with it,
-   * so the machine's invalidation trigger carries the resolution.
+   * source exists from here on (or the load was stopped mid-parse: nothing
+   * will be captured), and a context invalidated before the parse ended still
+   * releases its waiter — its parse listeners disappear with it, so the
+   * machine's invalidation trigger carries the resolution.
    */
   const captureWatchPoint = createCaptureWaitPoint({
     pastParserReady: () => document.readyState !== 'loading',
@@ -447,16 +529,19 @@ export function setupDataHub(ctx: ContentScriptContext): void {
     void processData();
   };
 
-  if (document.readyState === 'loading') {
-    // The hub's capture work rides its own context-owned DCL listener (the
-    // machine's is the resolution-only leg); the readyState guard stays the
-    // one decision above the machine.
-    ctx.addEventListener(document, 'DOMContentLoaded', onParserReady);
-  } else {
-    // Late injection (extension reloaded onto an open page): the capture
-    // moment would never fire again — serialize now, same snapshot semantics.
-    onParserReady();
-  }
+  // The hub's capture rides its own context-owned listeners (the wait point's
+  // invalidation trigger is the resolution-only leg). Late injection
+  // (extension reloaded onto an open page) captures now: the moment would
+  // never fire again — same snapshot semantics. A stopped load captures
+  // nothing (a truncated page would read as a false verdict, e.g. "not
+  // cached" for a cache comment cut off): readers are released with no data.
+  onParserDone(document, ctx.signal, {
+    parsed: onParserReady,
+    aborted: () => {
+      log.info('The page load was stopped before it finished parsing — nothing was analysed');
+      captureWatchPoint.resolve();
+    }
+  });
   onBackForwardRestore(window, ctx.signal, notifyPanel);
 
   /** The live context's invalidation, read without control-flow narrowing. */
@@ -574,6 +659,11 @@ export function setupDataHub(ctx: ContentScriptContext): void {
   );
   ctx.onInvalidated(
     onMessage('getFdtData', async () => {
+      // A panel may ask the moment the browser commits a navigation, before
+      // this page's capture exists: wait for it (never answer "no data" for a
+      // page that is still parsing). Released at the capture, a stopped load
+      // or teardown; bounded for a parse that stalls (then: no data yet).
+      if (!(await settlesWithin(captureWatchPoint.settled, CAPTURE_WAIT_LIMIT_MS))) return null;
       await processData();
       await ensureHeaders();
       return fdtData();

@@ -8,9 +8,10 @@
  * Behavior contract (why this server, not a generic static handler):
  * - every response carries `cache-control: no-store`, so every frame load and
  *   reload is a genuine network round-trip — the Side-by-Side refresh probe
- *   can count loads, not cache hits. One deliberate exception:
+ *   can count loads, not cache hits. Two deliberate exceptions:
  *   `/__e2e/cache-evidence` serves `max-age=3600` freshness evidence on
- *   purpose — it is the fixture exercising the caching verdicts;
+ *   purpose — it is the fixture exercising the caching verdicts — and
+ *   `/__e2e/bfcache-page` omits it so the back/forward cache may keep it;
  * - the `__E2E_FRAME_TOKEN__` placeholder inside any served `.html` file is
  *   replaced with a fresh random value per request — a fixture page can prove
  *   "this body came from the latest request" without a separate token
@@ -223,6 +224,43 @@ async function handle(request, response) {
   document.cookie = 'fdt_evidence_two=fdt_never_served_value; path=/; SameSite=Lax';
 </script></body></html>
 <!-- This website is like a Rocket, isn't it? Performance optimized by WP Rocket. Learn more: https://wp-rocket.me - Debug: cached@1792411200 -->`
+    );
+    return;
+  }
+  if (url.pathname === '/__e2e/slow-parse') {
+    // A WP Rocket-marked page delivered in two parts, `ms` apart (default
+    // 1500, capped at 10 s): the document commits (DevTools reports the
+    // navigation) long before it finishes parsing — the window where a panel
+    // ask must wait for the capture instead of answering "no data". With
+    // `body=late` only the headers go first (no document exists yet, so no
+    // content script either: the ask meets no receiver).
+    const ms = Math.min(Number(url.searchParams.get('ms') ?? '1500') || 0, 10_000);
+    const head =
+      '<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="generator" content="WP Rocket 3.20.1" /><title>Slow parse fixture</title></head><body><h1>Slow parse</h1>';
+    const tail =
+      "<p>The second half.</p></body></html>\n<!-- This website is like a Rocket, isn't it? Performance optimized by WP Rocket. Learn more: https://wp-rocket.me - Debug: cached@1792411200 -->";
+    const late = url.searchParams.get('body') === 'late';
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store'
+    });
+    if (late) response.flushHeaders();
+    else response.write(head);
+    setTimeout(() => {
+      response.end(late ? head + tail : tail);
+    }, ms);
+    return;
+  }
+  if (url.pathname === '/__e2e/bfcache-page') {
+    // A page the back/forward cache may keep: it carries no `no-store`
+    // (which makes a page cache-ineligible). `wpr=1`
+    // serves it WP Rocket-marked; `id` only makes distinct URLs.
+    const marked = url.searchParams.get('wpr') === '1';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8" />${
+        marked ? '<meta name="generator" content="WP Rocket 3.20.1" />' : ''
+      }<title>Back/forward cache fixture</title></head><body><h1>bfcache page</h1></body></html>`
     );
     return;
   }

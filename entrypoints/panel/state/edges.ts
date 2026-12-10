@@ -21,6 +21,7 @@
 import { onMessage } from '../../../lib/messaging/index';
 import { resolveSenderTabId } from '../../../lib/messaging/sender';
 import type { TabAsks } from '../../../lib/messaging/tab-asks';
+import { parsePanelReloadNotice } from '../../../lib/messaging/panel-reload';
 import { parseErrorWords, parsePanelSearchAction } from '../../../lib/messaging/validate';
 import { createLogger } from '../../../lib/logger';
 import type { PanelSearchAction } from '../../../lib/wp-rocket/types';
@@ -40,8 +41,16 @@ export interface PanelReceivers {
   onAllScriptsLoaded(loaded: boolean, senderTabId: number | null): void;
   /** A fresh undefined-references word list (already limit-checked). */
   onUndefinedReferences(words: string[], senderTabId: number | null): void;
-  /** The content script just captured a fresh page (the soft-refresh trigger). */
-  onPanelReload(senderTabId: number | null): void;
+  /** The content script just captured a page, identified by its snapshot id. */
+  onPanelReload(snapshotId: string, senderTabId: number | null): void;
+  /**
+   * The inspected window navigated (fragment-only moves filtered out). The
+   * browser's own signal: it needs no page cooperation, so it also covers a
+   * page whose capture push never reaches this panel.
+   *
+   * @param url The navigated URL (null when the event handed none).
+   */
+  onInspectedNavigated(url: string | null): void;
 }
 
 /** The receive seam the data layer runs against (tests inject doubles). */
@@ -135,8 +144,13 @@ export function realMessagingEdges(): MessagingEdges {
           }
           return true;
         }),
-        onMessage('notifyPanelReload', ({ sender }) => {
-          receivers.onPanelReload(resolveSenderTabId(sender));
+        onMessage('notifyPanelReload', ({ data, sender }) => {
+          const notice = parsePanelReloadNotice(data);
+          if (notice === null) {
+            warnInvalid('notifyPanelReload', 'payload is not { snapshotId }');
+          } else {
+            receivers.onPanelReload(notice.snapshotId, resolveSenderTabId(sender));
+          }
           return true;
         })
       ];

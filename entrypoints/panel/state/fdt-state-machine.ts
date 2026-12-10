@@ -4,8 +4,9 @@
  * States are one typed discriminated union (`idle / fetching / ready /
  * refreshing / error / unavailable` — never symbol-keyed). The events are the
  * shell's controls: `fetch` (the boot flow or the retry control), `refresh`
- * (the in-tab reload notification — this is the soft refresh, which refetches
- * in place rather than reloading the page), `settled` (the request outcome,
+ * (the inspected page changed — a navigation or a capture push — or the
+ * user's reload control: the soft refresh, which refetches in place rather
+ * than reloading the page), `settled` (the request outcome,
  * parsed and classified by the caller) and `unavailable` (this context cannot
  * message tabs at all — terminal: nothing a retry or a refresh could change).
  *
@@ -34,7 +35,7 @@ export type FetchOutcome =
 export type DataEvent =
   /** Boot flow, or the error view's retry control. */
   | { readonly type: 'fetch' }
-  /** The in-tab reload notification (the soft-refresh trigger). */
+  /** The inspected page changed, or the user asked to reload (the soft refresh). */
   | { readonly type: 'refresh' }
   /** The in-flight request finished with a parsed-and-classified outcome. */
   | { readonly type: 'settled'; readonly outcome: FetchOutcome }

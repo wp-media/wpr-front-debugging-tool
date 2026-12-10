@@ -59,7 +59,9 @@ describe('extension messenger', () => {
     // indistinguishable from a transport failure to readers.
     const removeListener = onMessage('notifyPanelReload', () => undefined);
     try {
-      await expect(sendMessage('notifyPanelReload')).resolves.toBeUndefined();
+      await expect(
+        sendMessage('notifyPanelReload', { snapshotId: '0123456789abcdef0123456789abcdef' })
+      ).resolves.toBeUndefined();
     } finally {
       removeListener();
     }
