@@ -8,6 +8,8 @@ Status: ✅ produced + approved · ⬜ open.
 
 ## Chrome Web Store
 
+Published: <https://chromewebstore.google.com/detail/wpr-front-debugging-tool/kgiciikicpacmfaldbhjjalbkpdejned> (3.0.0 live, owner 2026-12-10).
+
 Sources: [Images](https://developer.chrome.com/docs/webstore/images), [Store listing tab](https://developer.chrome.com/docs/webstore/cws-dashboard-listing), [Privacy tab](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy), [Best practices](https://developer.chrome.com/docs/webstore/best-listing). "Only the store icon and at least one screenshot are required."
 
 | Asset / field                                                                     | Spec                                                                                                                                                                                                                                                        | Req.     | File / source                                                                                                | Status |

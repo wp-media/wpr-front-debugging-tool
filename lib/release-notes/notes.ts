@@ -186,8 +186,21 @@ const RELEASE_3_0_0: ReleaseCopy = {
   ]
 };
 
+/** The version 3.0.1 copy (fixes only). */
+const RELEASE_3_0_1: ReleaseCopy = {
+  headline: 'Fixes for the DevTools panel and the Elements sidebar.',
+  highlights: [],
+  improvements: [
+    'The DevTools panel now updates on every page change in the tab: links, reloads, back and forward.',
+    "The panel no longer mixes late data from the previous page into the current page's results.",
+    'The WPR LazyLoad sidebar (Elements panel) catches up by itself after a page change, and no longer reports an error for pages the browser does not let it read.'
+  ],
+  notices: []
+};
+
 /** Every indexed release's copy, by version. */
 const RELEASE_COPY: Readonly<Record<ReleaseVersion, ReleaseCopy>> = {
+  '3.0.1': RELEASE_3_0_1,
   '3.0.0': RELEASE_3_0_0
 };
 

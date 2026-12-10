@@ -180,13 +180,26 @@ describe('the What’s new page', () => {
   });
 
   it('collapses earlier releases under their version', () => {
-    renderPage({ view: { featured: [SHOT_RELEASE], history: [RELEASE_NOTES[0] as ReleaseNote] } });
+    // 3.0.0 by version (not list position): a release with highlights, so its
+    // collapsed entry carries the history's heading levels.
+    const release = RELEASE_NOTES.find((note) => note.version === '3.0.0') as ReleaseNote;
+    renderPage({ view: { featured: [SHOT_RELEASE], history: [release] } });
     const entry = document.querySelector<HTMLDetailsElement>('[data-fdt-history="3.0.0"]');
     expect(entry?.open).toBe(false);
     expect(screen.getByRole('heading', { name: PAGE_WORDS.history })).toBeTruthy();
     // History headings sit one level below the running release's.
     expect(entry?.querySelector('h3')?.textContent).toBe(RELEASE_WORDS.highlights);
     expect(entry?.querySelector('h4')).not.toBeNull();
+  });
+
+  it('shows a fixes-only release with its fixes alone, no empty highlights or notices', () => {
+    const fixesOnly = RELEASE_NOTES.find((note) => note.version === '3.0.1') as ReleaseNote;
+    expect(fixesOnly.highlights).toEqual([]);
+    renderPage({ view: { featured: [fixesOnly], history: [] } });
+    expect(screen.queryByRole('heading', { name: RELEASE_WORDS.highlights })).toBeNull();
+    expect(screen.queryByRole('heading', { name: RELEASE_WORDS.notices })).toBeNull();
+    expect(screen.getByRole('heading', { name: RELEASE_WORDS.improvements })).toBeTruthy();
+    for (const line of fixesOnly.improvements) expect(screen.getByText(line)).toBeTruthy();
   });
 
   it('shows several featured releases newest first, each under its version and headline', () => {

@@ -2,7 +2,7 @@
   "name": "wpr-front-debugging-tool",
   "description": "See how WP Rocket optimizes any page, inspect scripts and styles, and test exclusions, Remove Unused CSS and the beacon live.",
   "private": true,
-  "version": "3.0.0",
+  "version": "3.0.1",
   "type": "module",
   "author": {
     "name": "Sandy Figueroa",

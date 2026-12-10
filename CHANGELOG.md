@@ -2,6 +2,14 @@
 
 User-facing changes per store release ([Semantic Versioning](https://semver.org)). The in-extension What's new page (`lib/release-notes/`) and the store copy ([`store/listing.md`](store/listing.md)) say the same in fewer words; keep all three in step.
 
+## 3.0.1 — unreleased
+
+### Fixed
+
+- The DevTools panel now updates on every page change in the tab (links, reloads, back and forward), including when it was opened on a page without WP Rocket.
+- The panel no longer mixes late data from the previous page (scripts loaded, undefined references) into the current page's results.
+- WPR LazyLoad sidebar (Elements panel): catches up by itself after a page change; no console error for pages the browser does not let it read; Firefox shows the real reason when an evaluation fails.
+
 ## 3.0.0 — 2026-11-30
 
 A rebuilt, faster tool that replaces 2.2.5 in place (settings carry over; no data migration needed). Minimum browsers: Chrome 145 (and other Chromium-based browsers at that engine), Firefox 150.
