@@ -18,6 +18,10 @@ name: CI
 # tab or `gh workflow run ci.yml --ref <branch>` — without opening a PR. The optional
 # `ref` input tests a different branch, tag, or full commit SHA (`-f ref=...`), while
 # `--ref` still selects which version of this workflow file runs.
+#
+# `workflow_call` lets the release workflow (`release.yml`) run these same gates on the
+# exact commit it is about to package (`ref` = that commit's SHA), so a release never
+# ships a commit whose gates did not pass in that very run.
 on:
   pull_request:
   push:
@@ -28,11 +32,19 @@ on:
         description: Branch, tag, or full commit SHA to test (defaults to the dispatch ref)
         required: false
         type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag, or full commit SHA to test (defaults to the caller's ref)
+        required: false
+        type: string
 
 # A new push to a PR supersedes its running checks, so those are cancelled (one group
 # per PR). Pushes to main/develop and manual runs get a group of their own (the run id):
 # a shared group would still drop a queued run when a third one arrives, even without
-# cancel-in-progress — every pushed commit keeps a full, final result.
+# cancel-in-progress — every pushed commit keeps a full, final result. Called from
+# release.yml, `github.*` is the caller's: the group is `Release-<run id>`, which the
+# release workflow's own groups never equal (group names are case-insensitive).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true

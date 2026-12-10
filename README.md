@@ -42,7 +42,7 @@ pnpm zip                 # store zip → .output/ (pnpm zip:firefox also writes 
 pnpm test:e2e            # browser tier, local only (tests/e2e/README.md); local WP site: docs/local-site-runbook.md
 ```
 
-Every script, the stack and the repository rules: [`AGENTS.md`](AGENTS.md). Store copy, permission justifications and assets: [`store/`](store/). Release changes: [`CHANGELOG.md`](CHANGELOG.md). Icons: edit `branding/icon.svg` (size table `lib/branding/icons.ts`), then `pnpm icons` and `pnpm store:assets`.
+Every script, the stack and the repository rules: [`AGENTS.md`](AGENTS.md). Store copy, permission justifications and assets: [`store/`](store/). Release changes: [`CHANGELOG.md`](CHANGELOG.md); each pushed `vX.Y.Z` tag publishes a GitHub release with the store zips ([Releases](https://github.com/wp-media/wpr-front-debugging-tool/releases), process in [`AGENTS.md`](AGENTS.md#git--releases)). Icons: edit `branding/icon.svg` (size table `lib/branding/icons.ts`), then `pnpm icons` and `pnpm store:assets`.
 
 ## Building from source
 

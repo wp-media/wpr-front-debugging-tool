@@ -1,0 +1,312 @@
+name: Release
+
+# Every pushed release tag (`vX.Y.Z`) becomes a GitHub release holding the store files:
+# the Chromium zip (Chrome Web Store), the Firefox zip and its sources zip (AMO), and
+# SHA256SUMS.txt, each zip with a build provenance attestation.
+#
+# Jobs, in order — any failure stops the release before anything is published:
+# - `plan`: the tagged commit must be on `develop` (or `main`) and release-ready —
+#   tag = `package.json` version, a dated CHANGELOG section and the same date on its
+#   `lib/release-notes/releases.ts` row (`scripts/release-meta.ts plan`, unit-tested).
+# - `gates`: the full CI (`ci.yml`, called) on that exact commit.
+# - `package`: `pnpm zip` + `pnpm zip:firefox`, checked (`release-meta.ts verify-zips`),
+#   then the Firefox zip rebuilt from the sources zip alone must be byte-identical
+#   (what AMO reviewers do), then checksums.
+# - `publish` (tag pushes only): attests the zips and creates the release from them —
+#   never replacing a published release; a draft left by a failed run is replaced.
+#
+# Rehearsal (dry run): `gh workflow run release.yml --ref develop -f ref=<branch|tag|sha>`
+# (or Actions → Release → Run workflow) runs every job but `publish` on that commit, as
+# if tagged `v<package.json version>`, and keeps the files as the run's artifact. It never
+# creates a tag or a release. Green rehearsal on the commit to tag = green release.
+#
+# Push release tags one at a time: GitHub creates no events when more than three tags
+# are pushed at once.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or full commit SHA to rehearse (dry run; defaults to the dispatch ref)
+        required: false
+        type: string
+
+# One release per tag at a time, queued never cancelled (a half-published release is
+# worse than a late one); each rehearsal is independent. Never `Release-<run id>`: that
+# is the called CI's group (`github.*` is this workflow's there; names are case-insensitive).
+concurrency:
+  group: ${{ github.event_name == 'push' && format('release-tag-{0}', github.ref_name) || format('release-rehearsal-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+# Least privilege: nothing by default; each job asks for what it uses. Every action is
+# pinned to a commit (the version in its comment): this workflow signs and publishes
+# what the stores receive, so a moved tag upstream must not change it. Update a pin
+# by re-resolving the new version's tag to its commit.
+permissions: {}
+
+jobs:
+  plan:
+    # A deleted tag is no release.
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      tag: ${{ steps.target.outputs.tag }}
+      dry-run: ${{ steps.target.outputs.dry-run }}
+      version: ${{ steps.plan.outputs.version }}
+      latest: ${{ steps.plan.outputs.latest }}
+      chrome-zip: ${{ steps.plan.outputs.chrome-zip }}
+      firefox-zip: ${{ steps.plan.outputs.firefox-zip }}
+      sources-zip: ${{ steps.plan.outputs.sources-zip }}
+    steps:
+      - name: Checkout ${{ inputs.ref || github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty on a tag push: the tag's commit (`github.sha`).
+          ref: ${{ inputs.ref }}
+          # Every branch and tag: the ancestry check and the "Latest" decision read them.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node (version from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      # Pins the commit every later job checks out: a moving branch tip cannot change
+      # what is tested and packaged mid-run.
+      - name: Resolve the commit and the tag
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          if [ "$EVENT" = push ]; then
+            dry_run=false
+          else
+            TAG="v$(node -p 'require("./package.json").version')"
+            dry_run=true
+          fi
+          {
+            echo "sha=$sha"
+            echo "tag=$TAG"
+            echo "dry-run=$dry_run"
+          } >> "$GITHUB_OUTPUT"
+          echo "Commit $sha, tag $TAG, dry run: $dry_run"
+
+      - name: Require a commit from develop or main
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+          DRY_RUN: ${{ steps.target.outputs.dry-run }}
+        run: |
+          for branch in develop main; do
+            if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null &&
+              git merge-base --is-ancestor "$SHA" "refs/remotes/origin/$branch"; then
+              echo "$SHA is on $branch."
+              exit 0
+            fi
+          done
+          message="$SHA is on neither develop nor main: release from a merged commit."
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::$message (a tag push would stop here)"
+          else
+            echo "::error::$message"
+            exit 1
+          fi
+
+      - name: Check the release is ready and write its notes
+        id: plan
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node scripts/release-meta.ts plan --tag "$TAG" --notes-out "$RUNNER_TEMP/release-notes.md" > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/plan.txt" "$RUNNER_TEMP/release-notes.md"
+
+      - name: Upload the release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 30
+
+  gates:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+    permissions:
+      contents: read
+
+  package:
+    needs: [plan, gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHROME_ZIP: ${{ needs.plan.outputs.chrome-zip }}
+      FIREFOX_ZIP: ${{ needs.plan.outputs.firefox-zip }}
+      SOURCES_ZIP: ${{ needs.plan.outputs.sources-zip }}
+    steps:
+      - name: Checkout ${{ needs.plan.outputs.sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install pnpm (version from package.json `packageManager`)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # No dependency cache: the store files are built from a fresh, lockfile-verified
+      # install, never from a cache another branch's run wrote.
+      - name: Setup Node (version from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Chromium zip
+        run: pnpm zip
+
+      # Also writes the sources zip; refuses a checkout with untracked files.
+      - name: Firefox zip + sources zip
+        run: pnpm zip:firefox
+
+      - name: Verify the zips
+        run: node scripts/release-meta.ts verify-zips --version "$VERSION" --dir .output
+
+      # What AMO reviewers do: build from the sources zip alone, outside any checkout.
+      - name: Rebuild the Firefox zip from the sources zip (must be identical)
+        run: |
+          rebuild="$RUNNER_TEMP/sources-rebuild"
+          mkdir "$rebuild"
+          unzip -q ".output/$SOURCES_ZIP" -d "$rebuild"
+          (cd "$rebuild" && pnpm install --frozen-lockfile && pnpm zip:firefox)
+          if ! cmp "$rebuild/.output/$FIREFOX_ZIP" ".output/$FIREFOX_ZIP"; then
+            echo "::error::The Firefox zip rebuilt from the sources zip differs from the built one: the sources zip would not reproduce the add-on."
+            exit 1
+          fi
+          echo "Rebuilt from sources: identical ($(sha256sum ".output/$FIREFOX_ZIP" | cut -d' ' -f1))."
+
+      - name: Collect the files and their checksums
+        run: |
+          mkdir release
+          mv ".output/$CHROME_ZIP" ".output/$FIREFOX_ZIP" ".output/$SOURCES_ZIP" release/
+          (cd release && sha256sum -- *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-${{ env.VERSION }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+        run: |
+          {
+            if [ "$DRY_RUN" = true ]; then
+              echo "## Rehearsal of $TAG: green (nothing tagged or released)"
+              echo "The files are this run's \`release-files-$VERSION\` artifact."
+            else
+              echo "## $TAG packaged; publishing next"
+            fi
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [plan, package]
+    if: ${{ needs.plan.outputs.dry-run == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Create the release and upload its files.
+      contents: write
+      # Sign (OIDC) and store the build provenance attestation.
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-${{ env.VERSION }}
+          path: release
+
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+
+      - name: Check the files against their checksums
+        run: cd release && sha256sum --check --strict SHA256SUMS.txt
+
+      # A tag moved (force-pushed) during the run would release files of another commit.
+      - name: Require the tag to still name the packaged commit
+        run: |
+          current=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
+          if [ "$current" != "$SHA" ]; then
+            echo "::error::$TAG now names $current, not the packaged $SHA: push the tag again to release it."
+            exit 1
+          fi
+
+      # Never replaces a published release (its files may already be in the stores);
+      # a draft is what a failed earlier run of this job leaves, so it is replaced.
+      - name: Refuse a published release, clear a leftover draft
+        run: |
+          if ! state=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>&1); then
+            if printf '%s' "$state" | grep -qi 'release not found'; then
+              echo "No release for $TAG yet."
+              exit 0
+            fi
+            echo "::error::Could not read the release for $TAG: $state"
+            exit 1
+          fi
+          if [ "$state" = true ]; then
+            echo "::warning::Replacing the draft release left for $TAG by an earlier run."
+            gh release delete "$TAG" --repo "$REPO" --yes
+          else
+            echo "::error::$TAG is already released: a published release is never replaced. Release a new version instead."
+            exit 1
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.zip
+
+      # With files, gh creates a draft, uploads every file, then publishes it.
+      - name: Create the release
+        env:
+          LATEST: ${{ needs.plan.outputs.latest }}
+        run: |
+          gh release create "$TAG" release/*.zip release/SHA256SUMS.txt \
+            --repo "$REPO" \
+            --verify-tag \
+            --title "WPR Front Debugging Tool $VERSION" \
+            --notes-file notes/release-notes.md \
+            --latest="$LATEST"
+          url=$(gh release view "$TAG" --repo "$REPO" --json url --jq .url)
+          echo "## Released $TAG: $url" >> "$GITHUB_STEP_SUMMARY"
