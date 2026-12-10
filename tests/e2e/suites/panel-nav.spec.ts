@@ -604,14 +604,18 @@ test.describe('rail overflow (the height-shrink affordance)', () => {
         page.locator('[data-fdt="panel-nav-overflow-menu"] a[aria-current="page"]')
       ).toHaveAttribute('href', target);
 
-      // Escape closes the menu and hands focus back to the trigger.
+      // Escape closes the menu and hands focus back to the trigger (the menu
+      // restores it as it closes, a beat after the key: polled, not read once).
       await page.keyboard.press('Escape');
-      const active = await page.evaluate((): string =>
-        document.activeElement === null
-          ? ''
-          : (document.activeElement.getAttribute('aria-label') ?? '')
-      );
-      expect(active).toBe('More pages');
+      await expect
+        .poll(() =>
+          page.evaluate((): string =>
+            document.activeElement === null
+              ? ''
+              : (document.activeElement.getAttribute('aria-label') ?? '')
+          )
+        )
+        .toBe('More pages');
     } finally {
       await page.close();
     }
