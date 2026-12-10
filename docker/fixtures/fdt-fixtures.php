@@ -65,9 +65,11 @@
  *                                 rule and reads the UA of exactly the request it served —
  *                                 the assert surface for what the network really carried.
  *   ?fdt-mobile-cache=1           forces WP Rocket's `do_caching_mobile_files` option on
- *                                 for the request (option-level filter). The served copy's
- *                                 `wpr_mobile`/`wpr_desktop` generator markers are the
- *                                 round's verdict on which rendering the plugin served.
+ *                                 for the request (option-level filter). The flag is not
+ *                                 in the site's `cache_query_strings`, so WP Rocket skips
+ *                                 such a request entirely (no generator meta, no
+ *                                 `wpr_mobile`/`wpr_desktop` marker, no cache footer);
+ *                                 mobile-copy rounds use the plain URL with a phone UA.
  *
  * Two Priority-Elements knobs drive the beacon-matrix rounds (the beacon's `status` map
  * is what they move — same per-request pattern as the mobile-cache flag, nothing stored):
