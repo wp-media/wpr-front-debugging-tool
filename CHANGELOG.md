@@ -1,6 +1,6 @@
 # Changelog
 
-User-facing changes per store release ([Semantic Versioning](https://semver.org)). The in-extension What's new page (`lib/release-notes/`) and the store copy ([`store/listing.md`](store/listing.md)) say the same in fewer words; keep all three in step.
+User-facing changes per store release ([Semantic Versioning](https://semver.org)). The in-extension What's new page (`lib/release-notes/`) and the store copy ([`store/listing.md`](store/listing.md)) say the same in fewer words; keep all three in step. Plain Markdown only (headings, paragraphs, lists, inline formatting): each version's section becomes its GitHub release notes, and the release refuses code blocks, HTML and link definitions. Release pages turn every line break into a visible one and resolve links against the release page: keep one line per paragraph or list item, and use absolute links only.
 
 ## 3.0.1 — unreleased
 
