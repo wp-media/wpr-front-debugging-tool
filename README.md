@@ -27,7 +27,11 @@ More: [RUCSS Tester](store/screenshots/04-rucss-tester.png) · [Beacon Tester](s
 
 ## Install
 
-Chrome and other Chromium-based browsers: [Chrome Web Store](https://chromewebstore.google.com/detail/wpr-front-debugging-tool/kgiciikicpacmfaldbhjjalbkpdejned). Firefox: store listing pending. To load a build instead: `pnpm build` → `chrome://extensions` → Developer mode → Load unpacked → `.output/chrome-mv3`; Firefox: `pnpm build:firefox` → `about:debugging` → **This Firefox** → **Load Temporary Add-on…** → pick any file in `.output/firefox-mv2` (a temporary add-on is removed when Firefox restarts). Minimum versions: Chrome 145, Firefox 150 (`wxt.config.ts`).
+- **Chrome and other Chromium-based browsers:** [Chrome Web Store](https://chromewebstore.google.com/detail/wpr-front-debugging-tool/kgiciikicpacmfaldbhjjalbkpdejned). Firefox: store listing pending.
+- **Released versions (3.0.0 on), without a store:** download its zip from [GitHub Releases](https://github.com/wp-media/wpr-front-debugging-tool/releases) (`…-chrome.zip` or `…-firefox.zip`; checksums in `SHA256SUMS.txt`) and extract it. Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → the extracted folder. Firefox: `about:debugging` → **This Firefox** → **Load Temporary Add-on…** → any file in the extracted folder (a temporary add-on is removed when Firefox restarts).
+- **Unreleased code** (e.g. `develop` or a branch): `pnpm build` (Firefox: `pnpm build:firefox`, see [Development](#development)), then load `.output/chrome-mv3` (or any file in `.output/firefox-mv2`) the same way.
+
+Minimum versions: Chrome 145, Firefox 150 (`wxt.config.ts`).
 
 ## Development
 
